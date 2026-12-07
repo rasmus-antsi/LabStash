@@ -153,6 +153,19 @@ Errors are `{"error": "..."}`: 401 for a missing, revoked or expired key,
 doesn't exist, 409 for conflicts (duplicates, not enough stock), and 422 for
 invalid input, including unknown ids in the request body.
 
+## Releasing
+
+Versions follow [semantic versioning](https://semver.org), and the git tag
+always matches `version` in `Cargo.toml`:
+
+1. Set the new `version` in `Cargo.toml` and run `cargo check` (updates `Cargo.lock`).
+2. Commit: `git commit -am "Release v0.2.0"`.
+3. Tag and push: `git tag -a v0.2.0 -m "v0.2.0" && git push origin master v0.2.0`.
+
+The release workflow then checks the tag against `Cargo.toml`, publishes the
+Docker image as `ghcr.io/<owner>/labstash:<version>` and creates the GitHub
+release with generated notes.
+
 ## Project layout
 
 ```
