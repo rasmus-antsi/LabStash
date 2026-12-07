@@ -63,6 +63,8 @@ A request needs both the actor's role and the key's scopes to allow it.
 - Passwords: Argon2. Login returns an expiring key, so there is one auth path.
 - First owner: POST /v1/setup with BOOTSTRAP_TOKEN; refuses once any user exists.
 - Missing, revoked, expired or disabled: 401. Not permitted: 403.
+- Status codes: 404 only when the resource in the URL path doesn't exist. An unknown id
+  inside the request body (parent, location, item) is 422. Unique conflicts are 409.
 - Claude is its own `agent` actor: editor role, no admin scope. MCP has no delete,
   user or key tools. Every write carries a request_id.
 
@@ -103,13 +105,13 @@ Permission checks and stock rules live below both REST and MCP.
 - M0 Skeleton: connect, migrations, GET /health, build.rs.
   Done when: curl answers and the database file exists.
 - M1 Schema and locations: all tables with CHECK constraints, AppError, location create/list/patch.
-  Done when: P1 and P1-001 exist, duplicate code is 409, unknown parent is refused.
+  Done when: P1 and P1-001 exist, duplicate code is 409, unknown parent is 422.
 - M2 Keys and permissions: Auth extractor, new_key, hash_key, require(auth, scope), setup, keys.
   Done when: tests show 401 revoked key, 401 disabled user, 403 viewer writing.
 - M3 Items and search: create/get/patch/archive; search q, category, attributes; show locations and amounts.
   Done when: searching 10k finds the item even with no stock.
 - M4 Stock operations and undo.
-  Done when: same request_id changes stock once, taking 99 of 20 is 409, unknown location is 404.
+  Done when: same request_id changes stock once, taking 99 of 20 is 409, unknown location is 422.
 - M5 MCP and first deploy.
   Done when: Claude on my phone finds the 10k resistors and the count.
 - M6 Units, levels, shopping list.

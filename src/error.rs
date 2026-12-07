@@ -1,0 +1,56 @@
+use axum::{
+    Json,
+    http::StatusCode,
+    response::{IntoResponse, Response},
+};
+use serde_json::json;
+use sqlx::error::ErrorKind;
+
+/// The one error type handlers return. Responds with `{"error": "..."}`.
+#[derive(Debug)]
+pub enum AppError {
+    /// The resource named in the URL path doesn't exist.
+    NotFound,
+    /// A unique rule was broken (duplicate code, label, ...).
+    Conflict(String),
+    /// The request is well-formed but refers to something missing or breaks a rule.
+    Unprocessable(String),
+    /// Anything unexpected. Details are logged, not sent to the client.
+    Internal(String),
+}
+
+impl IntoResponse for AppError {
+    fn into_response(self) -> Response {
+        let (status, message) = match self {
+            AppError::NotFound => (StatusCode::NOT_FOUND, "not found".to_string()),
+            AppError::Conflict(m) => (StatusCode::CONFLICT, m),
+            AppError::Unprocessable(m) => (StatusCode::UNPROCESSABLE_ENTITY, m),
+            AppError::Internal(m) => {
+                eprintln!("internal error: {m}");
+                (StatusCode::INTERNAL_SERVER_ERROR, "internal error".to_string())
+            }
+        };
+        (status, Json(json!({ "error": message }))).into_response()
+    }
+}
+
+/// Lets `?` turn database errors into the right status. Constraint failures
+/// are the client's fault; everything else is ours.
+impl From<sqlx::Error> for AppError {
+    fn from(err: sqlx::Error) -> Self {
+        if let sqlx::Error::Database(db) = &err {
+            match db.kind() {
+                ErrorKind::UniqueViolation => return AppError::Conflict(db.message().to_string()),
+                // SQLite doesn't say which reference failed.
+                ErrorKind::ForeignKeyViolation => {
+                    return AppError::Unprocessable("referenced record does not exist".to_string());
+                }
+                ErrorKind::CheckViolation | ErrorKind::NotNullViolation => {
+                    return AppError::Unprocessable(db.message().to_string());
+                }
+                _ => {}
+            }
+        }
+        AppError::Internal(err.to_string())
+    }
+}
