@@ -26,7 +26,12 @@ pub enum Scope {
 }
 
 impl Scope {
-    pub const ALL: [Scope; 4] = [Scope::Read, Scope::StockWrite, Scope::CatalogWrite, Scope::Admin];
+    pub const ALL: [Scope; 4] = [
+        Scope::Read,
+        Scope::StockWrite,
+        Scope::CatalogWrite,
+        Scope::Admin,
+    ];
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
@@ -39,7 +44,7 @@ pub enum Role {
 }
 
 impl Role {
-    /// The role column of PLAN.md's access table.
+    /// The role column of the access table in docs/PLAN.md.
     pub fn allows(self, scope: Scope) -> bool {
         match self {
             Role::Owner => true,
@@ -67,7 +72,11 @@ impl Auth {
 /// 403 unless both the role and the key allow `scope`. Domain functions call this
 /// first, so REST and MCP get the same checks.
 pub fn require(auth: &Auth, scope: Scope) -> Result<(), AppError> {
-    if auth.can(scope) { Ok(()) } else { Err(AppError::Forbidden) }
+    if auth.can(scope) {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden)
+    }
 }
 
 /// A new secret: `inv_` + 32 random bytes as hex. Show it once, store only `hash_key`.

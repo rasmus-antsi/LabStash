@@ -14,8 +14,10 @@ async fn owner_creates_and_lists_users_without_password_hashes() {
         "POST",
         "/v1/users",
         Some(&owner),
-        Some(json!({"kind": "user", "name": "Friend", "email": "friend@example.com",
-                    "role": "viewer", "password": "friend-password"})),
+        Some(
+            json!({"kind": "user", "name": "Friend", "email": "friend@example.com",
+                    "role": "viewer", "password": "friend-password"}),
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{user}");
@@ -51,8 +53,10 @@ async fn unknown_role_is_422() {
         "POST",
         "/v1/users",
         Some(&owner),
-        Some(json!({"kind": "user", "name": "A", "email": "a@example.com",
-                    "role": "superuser", "password": "pw-aaaaaa"})),
+        Some(
+            json!({"kind": "user", "name": "A", "email": "a@example.com",
+                    "role": "superuser", "password": "pw-aaaaaa"}),
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
@@ -64,7 +68,14 @@ async fn patch_changes_role_and_reenables() {
     let (viewer_id, viewer_key) = user_with_role(&app, &owner, "viewer").await;
     let uri = format!("/v1/users/{viewer_id}");
 
-    let (status, body) = send(&app, "PATCH", &uri, Some(&owner), Some(json!({"role": "editor"}))).await;
+    let (status, body) = send(
+        &app,
+        "PATCH",
+        &uri,
+        Some(&owner),
+        Some(json!({"role": "editor"})),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["role"], "editor");
 
@@ -79,9 +90,23 @@ async fn patch_changes_role_and_reenables() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
 
-    let (status, _) = send(&app, "PATCH", &uri, Some(&owner), Some(json!({"disabled": true}))).await;
+    let (status, _) = send(
+        &app,
+        "PATCH",
+        &uri,
+        Some(&owner),
+        Some(json!({"disabled": true})),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
-    let (status, body) = send(&app, "PATCH", &uri, Some(&owner), Some(json!({"disabled": false}))).await;
+    let (status, body) = send(
+        &app,
+        "PATCH",
+        &uri,
+        Some(&owner),
+        Some(json!({"disabled": false})),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["disabled_at"], serde_json::Value::Null);
 
@@ -92,8 +117,14 @@ async fn patch_changes_role_and_reenables() {
 #[tokio::test]
 async fn patch_unknown_user_is_404() {
     let (app, owner) = owner_app().await;
-    let (status, body) =
-        send(&app, "PATCH", "/v1/users/9999", Some(&owner), Some(json!({"role": "viewer"}))).await;
+    let (status, body) = send(
+        &app,
+        "PATCH",
+        "/v1/users/9999",
+        Some(&owner),
+        Some(json!({"role": "viewer"})),
+    )
+    .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 }
 
@@ -102,7 +133,14 @@ async fn patch_unknown_user_is_404() {
 #[tokio::test]
 async fn cannot_disable_the_last_owner() {
     let (app, owner) = owner_app().await;
-    let (status, body) = send(&app, "PATCH", "/v1/users/1", Some(&owner), Some(json!({"disabled": true}))).await;
+    let (status, body) = send(
+        &app,
+        "PATCH",
+        "/v1/users/1",
+        Some(&owner),
+        Some(json!({"disabled": true})),
+    )
+    .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
 
     let (status, _) = send(&app, "GET", "/v1/users", Some(&owner), None).await;
@@ -112,7 +150,14 @@ async fn cannot_disable_the_last_owner() {
 #[tokio::test]
 async fn cannot_demote_the_last_owner() {
     let (app, owner) = owner_app().await;
-    let (status, body) = send(&app, "PATCH", "/v1/users/1", Some(&owner), Some(json!({"role": "editor"}))).await;
+    let (status, body) = send(
+        &app,
+        "PATCH",
+        "/v1/users/1",
+        Some(&owner),
+        Some(json!({"role": "editor"})),
+    )
+    .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
 }
 
@@ -121,7 +166,14 @@ async fn can_demote_an_owner_when_another_owner_is_active() {
     let (app, owner) = owner_app().await;
     let (second_id, _) = user_with_role(&app, &owner, "owner").await;
 
-    let (status, body) = send(&app, "PATCH", "/v1/users/1", Some(&owner), Some(json!({"role": "editor"}))).await;
+    let (status, body) = send(
+        &app,
+        "PATCH",
+        "/v1/users/1",
+        Some(&owner),
+        Some(json!({"role": "editor"})),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{body}");
 
     // The first owner's key lost admin along with the role.
@@ -133,14 +185,25 @@ async fn can_demote_an_owner_when_another_owner_is_active() {
         Some(json!({"disabled": true})),
     )
     .await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "first owner is an editor now: {body}");
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "first owner is an editor now: {body}"
+    );
 }
 
 #[tokio::test]
 async fn disabled_owner_does_not_count_as_active() {
     let (app, owner) = owner_app().await;
     let (second_id, second_key) = user_with_role(&app, &owner, "owner").await;
-    let (status, _) = send(&app, "PATCH", "/v1/users/1", Some(&second_key), Some(json!({"disabled": true}))).await;
+    let (status, _) = send(
+        &app,
+        "PATCH",
+        "/v1/users/1",
+        Some(&second_key),
+        Some(json!({"disabled": true})),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "two owners, disabling one is fine");
 
     // Second owner is now the only active one.
@@ -163,8 +226,10 @@ async fn short_password_is_422() {
         "POST",
         "/v1/users",
         Some(&owner),
-        Some(json!({"kind": "user", "name": "A", "email": "a@example.com",
-                    "role": "viewer", "password": "short"})),
+        Some(
+            json!({"kind": "user", "name": "A", "email": "a@example.com",
+                    "role": "viewer", "password": "short"}),
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");

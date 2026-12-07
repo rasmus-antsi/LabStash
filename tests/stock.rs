@@ -29,7 +29,11 @@ async fn lab() -> Lab {
             body["id"].as_i64().unwrap()
         }
     };
-    let p1 = post("/v1/locations", json!({"code": "P1", "kind": "storage", "name": "Shelf 1"})).await;
+    let p1 = post(
+        "/v1/locations",
+        json!({"code": "P1", "kind": "storage", "name": "Shelf 1"}),
+    )
+    .await;
     let bin = post(
         "/v1/locations",
         json!({"parent_id": p1, "code": "P1-001", "kind": "storage", "name": "Bin 1"}),
@@ -51,7 +55,15 @@ async fn lab() -> Lab {
         json!({"name": "Isopropyl alcohol", "category": "consumable", "tracking": "level"}),
     )
     .await;
-    Lab { app, key, p1, bin, project, resistor, alcohol }
+    Lab {
+        app,
+        key,
+        p1,
+        bin,
+        project,
+        resistor,
+        alcohol,
+    }
 }
 
 impl Lab {
@@ -73,7 +85,10 @@ impl Lab {
     /// Adds `qty` of the resistor to the bin.
     async fn add(&self, request_id: &str, qty: i64) -> Value {
         let (status, op) = self
-            .operate(request_id, json!([{"item_id": self.resistor, "location_id": self.bin, "delta": qty}]))
+            .operate(
+                request_id,
+                json!([{"item_id": self.resistor, "location_id": self.bin, "delta": qty}]),
+            )
             .await;
         assert_eq!(status, StatusCode::CREATED, "{op}");
         op
@@ -91,7 +106,14 @@ impl Lab {
     }
 
     async fn item(&self, id: i64) -> Value {
-        let (status, item) = send(&self.app, "GET", &format!("/v1/items/{id}"), Some(&self.key), None).await;
+        let (status, item) = send(
+            &self.app,
+            "GET",
+            &format!("/v1/items/{id}"),
+            Some(&self.key),
+            None,
+        )
+        .await;
         assert_eq!(status, StatusCode::OK, "{item}");
         item
     }
@@ -103,7 +125,12 @@ impl Lab {
             .as_array()
             .unwrap()
             .iter()
-            .map(|l| (l["code"].as_str().unwrap().to_string(), l["quantity"].as_i64().unwrap()))
+            .map(|l| {
+                (
+                    l["code"].as_str().unwrap().to_string(),
+                    l["quantity"].as_i64().unwrap(),
+                )
+            })
             .collect();
         (lines, item["total"].as_i64().unwrap())
     }
@@ -152,9 +179,17 @@ async fn a_move_is_two_lines_in_one_operation() {
         .await;
     assert_eq!(status, StatusCode::CREATED, "{op}");
 
-    assert_eq!(lab.resistor_stock().await, (stock(&[("LED-MATRIX", 20), ("P1-001", 80)]), 100));
+    assert_eq!(
+        lab.resistor_stock().await,
+        (stock(&[("LED-MATRIX", 20), ("P1-001", 80)]), 100)
+    );
     let item = lab.item(lab.resistor).await;
-    let project_line = item["stock"].as_array().unwrap().iter().find(|l| l["code"] == "LED-MATRIX").unwrap();
+    let project_line = item["stock"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["code"] == "LED-MATRIX")
+        .unwrap();
     assert_eq!(project_line["kind"], "project");
 }
 
@@ -165,7 +200,10 @@ async fn same_request_id_changes_stock_once() {
 
     // A retry, e.g. after a dropped connection: same answer, no second change.
     let (status, again) = lab
-        .operate("add-1", json!([{"item_id": lab.resistor, "location_id": lab.bin, "delta": 100}]))
+        .operate(
+            "add-1",
+            json!([{"item_id": lab.resistor, "location_id": lab.bin, "delta": 100}]),
+        )
         .await;
     assert_eq!(status, StatusCode::OK, "{again}");
     assert_eq!(again["id"], first["id"]);
@@ -177,7 +215,10 @@ async fn same_request_id_with_different_lines_is_409() {
     let lab = lab().await;
     lab.add("add-1", 100).await;
     let (status, body) = lab
-        .operate("add-1", json!([{"item_id": lab.resistor, "location_id": lab.bin, "delta": 5}]))
+        .operate(
+            "add-1",
+            json!([{"item_id": lab.resistor, "location_id": lab.bin, "delta": 5}]),
+        )
         .await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(lab.resistor_stock().await.1, 100);
@@ -189,7 +230,11 @@ async fn request_ids_are_per_actor() {
     lab.add("add-1", 100).await;
     let (_, editor) = user_with_role(&lab.app, &lab.key, "editor").await;
     let (status, body) = lab
-        .operate_as(&editor, "add-1", json!([{"item_id": lab.resistor, "location_id": lab.bin, "delta": 1}]))
+        .operate_as(
+            &editor,
+            "add-1",
+            json!([{"item_id": lab.resistor, "location_id": lab.bin, "delta": 1}]),
+        )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     assert_eq!(lab.resistor_stock().await.1, 101);
@@ -200,7 +245,10 @@ async fn taking_99_of_20_is_409() {
     let lab = lab().await;
     lab.add("add-1", 20).await;
     let (status, body) = lab
-        .operate("take-1", json!([{"item_id": lab.resistor, "location_id": lab.bin, "delta": -99}]))
+        .operate(
+            "take-1",
+            json!([{"item_id": lab.resistor, "location_id": lab.bin, "delta": -99}]),
+        )
         .await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(lab.resistor_stock().await, (stock(&[("P1-001", 20)]), 20));
@@ -210,7 +258,10 @@ async fn taking_99_of_20_is_409() {
 async fn taking_from_a_location_with_none_is_409() {
     let lab = lab().await;
     let (status, body) = lab
-        .operate("take-1", json!([{"item_id": lab.resistor, "location_id": lab.p1, "delta": -1}]))
+        .operate(
+            "take-1",
+            json!([{"item_id": lab.resistor, "location_id": lab.p1, "delta": -1}]),
+        )
         .await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
 }
@@ -229,11 +280,18 @@ async fn one_bad_line_rolls_back_the_whole_operation() {
         )
         .await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert_eq!(lab.resistor_stock().await, (stock(&[("P1-001", 20)]), 20), "P1 got nothing");
+    assert_eq!(
+        lab.resistor_stock().await,
+        (stock(&[("P1-001", 20)]), 20),
+        "P1 got nothing"
+    );
 
     // The failed request_id wasn't used up.
     let (status, body) = lab
-        .operate("both", json!([{"item_id": lab.resistor, "location_id": lab.p1, "delta": 50}]))
+        .operate(
+            "both",
+            json!([{"item_id": lab.resistor, "location_id": lab.p1, "delta": 50}]),
+        )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
 }
@@ -242,7 +300,10 @@ async fn one_bad_line_rolls_back_the_whole_operation() {
 async fn unknown_location_is_422() {
     let lab = lab().await;
     let (status, body) = lab
-        .operate("x", json!([{"item_id": lab.resistor, "location_id": 9999, "delta": 5}]))
+        .operate(
+            "x",
+            json!([{"item_id": lab.resistor, "location_id": 9999, "delta": 5}]),
+        )
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
 }
@@ -251,7 +312,10 @@ async fn unknown_location_is_422() {
 async fn unknown_item_is_422() {
     let lab = lab().await;
     let (status, body) = lab
-        .operate("x", json!([{"item_id": 9999, "location_id": lab.bin, "delta": 5}]))
+        .operate(
+            "x",
+            json!([{"item_id": 9999, "location_id": lab.bin, "delta": 5}]),
+        )
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
 }
@@ -261,13 +325,26 @@ async fn malformed_operations_are_422() {
     let lab = lab().await;
     let zero = json!([{"item_id": lab.resistor, "location_id": lab.bin, "delta": 0}]);
     let (status, body) = lab.operate("zero", zero).await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "zero delta: {body}");
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "zero delta: {body}"
+    );
 
     let (status, body) = lab.operate("empty", json!([])).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "no lines: {body}");
 
-    let (status, body) = lab.operate("", json!([{"item_id": lab.resistor, "location_id": lab.bin, "delta": 1}])).await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "empty request_id: {body}");
+    let (status, body) = lab
+        .operate(
+            "",
+            json!([{"item_id": lab.resistor, "location_id": lab.bin, "delta": 1}]),
+        )
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "empty request_id: {body}"
+    );
 
     let (status, body) = send(
         &lab.app,
@@ -277,14 +354,21 @@ async fn malformed_operations_are_422() {
         Some(json!({"lines": [{"item_id": lab.resistor, "location_id": lab.bin, "delta": 1}]})),
     )
     .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "missing request_id: {body}");
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "missing request_id: {body}"
+    );
 }
 
 #[tokio::test]
 async fn only_quantity_items_move_until_m6() {
     let lab = lab().await;
     let (status, body) = lab
-        .operate("x", json!([{"item_id": lab.alcohol, "location_id": lab.bin, "delta": 1}]))
+        .operate(
+            "x",
+            json!([{"item_id": lab.alcohol, "location_id": lab.bin, "delta": 1}]),
+        )
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
 }
@@ -298,9 +382,15 @@ async fn moving_stock_needs_stock_write() {
     let (status, body) = lab.operate_as(&viewer, "v", line.clone()).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "viewer: {body}");
 
-    let (_, catalog_only) =
-        create_key(&lab.app, &lab.key, json!({"name": "catalog", "scopes": ["read", "catalog:write"]})).await;
-    let (status, body) = lab.operate_as(catalog_only["key"].as_str().unwrap(), "c", line).await;
+    let (_, catalog_only) = create_key(
+        &lab.app,
+        &lab.key,
+        json!({"name": "catalog", "scopes": ["read", "catalog:write"]}),
+    )
+    .await;
+    let (status, body) = lab
+        .operate_as(catalog_only["key"].as_str().unwrap(), "c", line)
+        .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "catalog:write only: {body}");
 }
 
@@ -361,7 +451,10 @@ async fn undo_that_would_go_negative_is_409() {
     let lab = lab().await;
     let add = lab.add("add-1", 10).await;
     let (status, _) = lab
-        .operate("take-1", json!([{"item_id": lab.resistor, "location_id": lab.bin, "delta": -8}]))
+        .operate(
+            "take-1",
+            json!([{"item_id": lab.resistor, "location_id": lab.bin, "delta": -8}]),
+        )
         .await;
     assert_eq!(status, StatusCode::CREATED);
 
@@ -404,7 +497,12 @@ async fn operations_are_listed_newest_first_and_filter_by_item() {
 
     let (status, list) = send(&lab.app, "GET", "/v1/operations", Some(&lab.key), None).await;
     assert_eq!(status, StatusCode::OK, "{list}");
-    let ids: Vec<&str> = list.as_array().unwrap().iter().map(|o| o["request_id"].as_str().unwrap()).collect();
+    let ids: Vec<&str> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["request_id"].as_str().unwrap())
+        .collect();
     assert_eq!(ids, ["add-2", "add-1"]);
     assert_eq!(list[0]["lines"][0]["delta"], 5);
 
@@ -424,8 +522,11 @@ async fn search_shows_where_things_are_and_how_many() {
     // The v1 question: where are the 10k resistors and how many do I have?
     let lab = lab().await;
     lab.add("add-1", 80).await;
-    lab.operate("use", json!([{"item_id": lab.resistor, "location_id": lab.project, "delta": 20}]))
-        .await;
+    lab.operate(
+        "use",
+        json!([{"item_id": lab.resistor, "location_id": lab.project, "delta": 20}]),
+    )
+    .await;
 
     let (status, found) = send(&lab.app, "GET", "/v1/items?q=10k", Some(&lab.key), None).await;
     assert_eq!(status, StatusCode::OK, "{found}");
@@ -459,7 +560,14 @@ async fn history_pages_with_limit_and_before() {
     let page = |query: &'static str| {
         let lab = &lab;
         async move {
-            let (status, list) = send(&lab.app, "GET", &format!("/v1/operations{query}"), Some(&lab.key), None).await;
+            let (status, list) = send(
+                &lab.app,
+                "GET",
+                &format!("/v1/operations{query}"),
+                Some(&lab.key),
+                None,
+            )
+            .await;
             assert_eq!(status, StatusCode::OK, "{list}");
             list.as_array()
                 .unwrap()
@@ -470,7 +578,14 @@ async fn history_pages_with_limit_and_before() {
     };
     assert_eq!(page("?limit=2").await, ["add-5", "add-4"]);
 
-    let (_, first_page) = send(&lab.app, "GET", "/v1/operations?limit=2", Some(&lab.key), None).await;
+    let (_, first_page) = send(
+        &lab.app,
+        "GET",
+        "/v1/operations?limit=2",
+        Some(&lab.key),
+        None,
+    )
+    .await;
     let oldest_shown = &first_page[1]["id"];
     let (_, next) = send(
         &lab.app,
@@ -480,10 +595,22 @@ async fn history_pages_with_limit_and_before() {
         None,
     )
     .await;
-    let next: Vec<&str> = next.as_array().unwrap().iter().map(|o| o["request_id"].as_str().unwrap()).collect();
+    let next: Vec<&str> = next
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["request_id"].as_str().unwrap())
+        .collect();
     assert_eq!(next, ["add-3", "add-2"]);
 
-    let (status, _) = send(&lab.app, "GET", "/v1/operations?limit=0", Some(&lab.key), None).await;
+    let (status, _) = send(
+        &lab.app,
+        "GET",
+        "/v1/operations?limit=0",
+        Some(&lab.key),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }
 

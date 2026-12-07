@@ -192,7 +192,11 @@ pub async fn get(pool: &PgPool, auth: &Auth, id: i64) -> Result<LocationDetail, 
 }
 
 /// Same as `get`, by code (`P1-001`). Codes are what people say and what's on labels.
-pub async fn get_by_code(pool: &PgPool, auth: &Auth, code: &str) -> Result<LocationDetail, AppError> {
+pub async fn get_by_code(
+    pool: &PgPool,
+    auth: &Auth,
+    code: &str,
+) -> Result<LocationDetail, AppError> {
     auth::require(auth, Scope::Read)?;
     let location = sqlx::query_as::<_, Location>(
         "SELECT id, parent_id, code, kind, name, description FROM location WHERE code = $1",
@@ -231,5 +235,9 @@ async fn detail(pool: &PgPool, location: Location) -> Result<LocationDetail, App
     .fetch_all(pool)
     .await?;
 
-    Ok(LocationDetail { location, children, contents })
+    Ok(LocationDetail {
+        location,
+        children,
+        contents,
+    })
 }

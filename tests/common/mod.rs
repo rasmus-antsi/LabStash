@@ -37,7 +37,10 @@ pub async fn test_app_with(config: labstash::Config) -> Router {
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
     static CLEANED: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
     let pid = std::process::id();
-    let schema = format!("labstash_test_{pid}_{}", COUNTER.fetch_add(1, Ordering::Relaxed));
+    let schema = format!(
+        "labstash_test_{pid}_{}",
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    );
     let base = database_url();
 
     let mut admin = PgConnection::connect(&base)
@@ -134,7 +137,10 @@ pub async fn setup_owner(app: &Router) -> String {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "setup failed: {body}");
-    body["key"].as_str().expect("setup returns a key").to_string()
+    body["key"]
+        .as_str()
+        .expect("setup returns a key")
+        .to_string()
 }
 
 /// The owner creates a user with `role` and that user logs in.
@@ -163,7 +169,10 @@ pub async fn user_with_role(app: &Router, owner_key: &str, role: &str) -> (Value
     assert_eq!(status, StatusCode::OK, "login failed: {body}");
     (
         user["id"].clone(),
-        body["key"].as_str().expect("login returns a key").to_string(),
+        body["key"]
+            .as_str()
+            .expect("login returns a key")
+            .to_string(),
     )
 }
 

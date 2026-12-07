@@ -55,5 +55,7 @@ async fn undo(
     Path(id): Path<i64>,
     Json(req): Json<UndoRequest>,
 ) -> Result<(StatusCode, Json<Operation>), AppError> {
-    Ok(respond(stock::undo(&pool, &auth, id, req.request_id).await?))
+    Ok(respond(
+        stock::undo(&pool, &auth, id, req.request_id).await?,
+    ))
 }

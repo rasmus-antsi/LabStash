@@ -37,7 +37,11 @@ async fn search(
             }
             _ => match key.strip_prefix("attr.") {
                 Some(attr) => search.attributes.push((attr.to_string(), value)),
-                None => return Err(AppError::Unprocessable(format!("unknown parameter \"{key}\""))),
+                None => {
+                    return Err(AppError::Unprocessable(format!(
+                        "unknown parameter \"{key}\""
+                    )));
+                }
             },
         }
     }
@@ -49,7 +53,10 @@ async fn create(
     auth: Auth,
     Json(new): Json<NewItem>,
 ) -> Result<(StatusCode, Json<Item>), AppError> {
-    Ok((StatusCode::CREATED, Json(items::create(&pool, &auth, new).await?)))
+    Ok((
+        StatusCode::CREATED,
+        Json(items::create(&pool, &auth, new).await?),
+    ))
 }
 
 async fn get_one(

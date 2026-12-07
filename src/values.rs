@@ -26,22 +26,70 @@ struct Unit {
 }
 
 const UNITS: &[Unit] = &[
-    Unit { symbol: "Ω", prefixes: true },
-    Unit { symbol: "F", prefixes: true },
-    Unit { symbol: "H", prefixes: true },
-    Unit { symbol: "V", prefixes: true },
-    Unit { symbol: "A", prefixes: true },
-    Unit { symbol: "W", prefixes: true },
-    Unit { symbol: "Hz", prefixes: true },
-    Unit { symbol: "Ah", prefixes: true },
-    Unit { symbol: "Wh", prefixes: true },
-    Unit { symbol: "s", prefixes: true },
-    Unit { symbol: "m", prefixes: true },
-    Unit { symbol: "g", prefixes: true },
-    Unit { symbol: "L", prefixes: true },
-    Unit { symbol: "°C", prefixes: false },
-    Unit { symbol: "%", prefixes: false },
-    Unit { symbol: "mm²", prefixes: false },
+    Unit {
+        symbol: "Ω",
+        prefixes: true,
+    },
+    Unit {
+        symbol: "F",
+        prefixes: true,
+    },
+    Unit {
+        symbol: "H",
+        prefixes: true,
+    },
+    Unit {
+        symbol: "V",
+        prefixes: true,
+    },
+    Unit {
+        symbol: "A",
+        prefixes: true,
+    },
+    Unit {
+        symbol: "W",
+        prefixes: true,
+    },
+    Unit {
+        symbol: "Hz",
+        prefixes: true,
+    },
+    Unit {
+        symbol: "Ah",
+        prefixes: true,
+    },
+    Unit {
+        symbol: "Wh",
+        prefixes: true,
+    },
+    Unit {
+        symbol: "s",
+        prefixes: true,
+    },
+    Unit {
+        symbol: "m",
+        prefixes: true,
+    },
+    Unit {
+        symbol: "g",
+        prefixes: true,
+    },
+    Unit {
+        symbol: "L",
+        prefixes: true,
+    },
+    Unit {
+        symbol: "°C",
+        prefixes: false,
+    },
+    Unit {
+        symbol: "%",
+        prefixes: false,
+    },
+    Unit {
+        symbol: "mm²",
+        prefixes: false,
+    },
 ];
 
 /// Common ways of writing a unit wrong, and the unit they mean.
@@ -80,15 +128,25 @@ fn key_unit(key: &str) -> Option<&'static str> {
 }
 
 fn unit(symbol: &str) -> &'static Unit {
-    UNITS.iter().find(|u| u.symbol == symbol).expect("known unit")
+    UNITS
+        .iter()
+        .find(|u| u.symbol == symbol)
+        .expect("known unit")
 }
 
 fn prefix_exp(s: &str) -> Option<i32> {
-    PREFIXES.iter().chain(PREFIX_TYPOS).find(|(p, _)| *p == s).map(|(_, e)| *e)
+    PREFIXES
+        .iter()
+        .chain(PREFIX_TYPOS)
+        .find(|(p, _)| *p == s)
+        .map(|(_, e)| *e)
 }
 
 fn prefix_symbol(exp: i32) -> &'static str {
-    PREFIXES.iter().find(|(_, e)| *e == exp).map_or("", |(p, _)| p)
+    PREFIXES
+        .iter()
+        .find(|(_, e)| *e == exp)
+        .map_or("", |(p, _)| p)
 }
 
 /// One way to read the letters after a number: a power of ten and maybe a unit.
@@ -113,9 +171,9 @@ fn fix_lookalikes(s: &str) -> String {
     s.trim()
         .chars()
         .map(|c| match c {
-            '\u{03BC}' => '\u{00B5}', // Greek mu -> micro sign
-            '\u{2126}' => '\u{03A9}', // ohm sign -> Greek capital omega
-            '\u{2212}' => '-',        // minus sign -> hyphen-minus
+            '\u{03BC}' => '\u{00B5}',                    // Greek mu -> micro sign
+            '\u{2126}' => '\u{03A9}',                    // ohm sign -> Greek capital omega
+            '\u{2212}' => '-',                           // minus sign -> hyphen-minus
             '\u{00A0}' | '\u{2009}' | '\u{202F}' => ' ', // no-break and thin spaces
             c => c,
         })
@@ -125,16 +183,23 @@ fn fix_lookalikes(s: &str) -> String {
 /// All readings of a suffix like `kΩ`, `mAh`, `K`, `m` (metre or milli).
 fn suffix_readings(s: &str) -> Vec<Reading> {
     let mut out = Vec::new();
-    let symbols = UNITS
-        .iter()
-        .map(|u| (u.symbol, u))
-        .chain(UNIT_TYPOS.iter().map(|(typo, symbol)| (*typo, unit(symbol))));
+    let symbols = UNITS.iter().map(|u| (u.symbol, u)).chain(
+        UNIT_TYPOS
+            .iter()
+            .map(|(typo, symbol)| (*typo, unit(symbol))),
+    );
     for (symbol, unit) in symbols {
         if let Some(rest) = s.strip_suffix(symbol) {
             if rest.is_empty() {
-                out.push(Reading { exp: 0, unit: Some(unit) });
+                out.push(Reading {
+                    exp: 0,
+                    unit: Some(unit),
+                });
             } else if let Some(exp) = prefix_exp(rest).filter(|_| unit.prefixes) {
-                out.push(Reading { exp, unit: Some(unit) });
+                out.push(Reading {
+                    exp,
+                    unit: Some(unit),
+                });
             }
         }
     }
@@ -181,15 +246,27 @@ fn parse(s: &str) -> Option<Parsed> {
     }
 
     // IEC 60062 marking code: the letter is the decimal point (4k7, 2R2, 3V3).
-    let rkm_letter = chars.get(i).copied().filter(|_| !had_point && !int.is_empty());
+    let rkm_letter = chars
+        .get(i)
+        .copied()
+        .filter(|_| !had_point && !int.is_empty());
     if let Some(letter) = rkm_letter
         && chars.get(i + 1).is_some_and(|c| c.is_ascii_digit())
     {
         let reading = match letter {
-            'R' => Reading { exp: 0, unit: Some(unit("Ω")) },
-            'V' => Reading { exp: 0, unit: Some(unit("V")) },
+            'R' => Reading {
+                exp: 0,
+                unit: Some(unit("Ω")),
+            },
+            'V' => Reading {
+                exp: 0,
+                unit: Some(unit("V")),
+            },
             // Not a prefix letter (`2x5`): not a measurement.
-            other => Reading { exp: prefix_exp(&other.to_string())?, unit: None },
+            other => Reading {
+                exp: prefix_exp(&other.to_string())?,
+                unit: None,
+            },
         };
         i += 1;
         let frac = take_digits(&mut i);
@@ -204,7 +281,11 @@ fn parse(s: &str) -> Option<Parsed> {
         });
     }
 
-    let suffix: String = chars[i..].iter().collect::<String>().trim_start().to_string();
+    let suffix: String = chars[i..]
+        .iter()
+        .collect::<String>()
+        .trim_start()
+        .to_string();
     let readings = if suffix.is_empty() {
         vec![Reading { exp: 0, unit: None }]
     } else {
@@ -232,10 +313,18 @@ fn decimal(digits: u128, shift: i32) -> String {
         return format!("{s}{}", "0".repeat(shift as usize));
     }
     let places = (-shift) as usize;
-    let padded = if s.len() <= places { format!("{}{s}", "0".repeat(places - s.len() + 1)) } else { s };
+    let padded = if s.len() <= places {
+        format!("{}{s}", "0".repeat(places - s.len() + 1))
+    } else {
+        s
+    };
     let (int, frac) = padded.split_at(padded.len() - places);
     let frac = frac.trim_end_matches('0');
-    if frac.is_empty() { int.to_string() } else { format!("{int}.{frac}") }
+    if frac.is_empty() {
+        int.to_string()
+    } else {
+        format!("{int}.{frac}")
+    }
 }
 
 /// Standard form: number from 1 to under 1000 (lengths: at least mm), a space,
@@ -253,12 +342,20 @@ fn standard_form(p: &Parsed, r: Reading) -> Option<String> {
         let magnitude = p.digits.to_string().len() as i32 - 1 + exp;
         let eng = magnitude.div_euclid(3) * 3;
         // Lengths never go below mm, as on mechanical drawings: 0.4 mm, not 400 µm.
-        if r.unit.is_some_and(|u| u.symbol == "m") { eng.max(-3) } else { eng }
+        if r.unit.is_some_and(|u| u.symbol == "m") {
+            eng.max(-3)
+        } else {
+            eng
+        }
     };
     if !(-12..=12).contains(&eng) {
         return None;
     }
-    let number = if p.digits == 0 { "0".to_string() } else { decimal(p.digits, exp - eng) };
+    let number = if p.digits == 0 {
+        "0".to_string()
+    } else {
+        decimal(p.digits, exp - eng)
+    };
     let suffix = format!("{}{}", prefix_symbol(eng), r.unit.map_or("", |u| u.symbol));
     Some(if suffix.is_empty() {
         format!("{}{number}", p.sign)
@@ -292,7 +389,10 @@ pub fn check(key: &str, value: &str) -> Result<String, String> {
             .iter()
             .find(|r| r.unit.is_some_and(|x| x.symbol == u))
             .or_else(|| parsed.readings.iter().find(|r| r.unit.is_none()))
-            .map(|r| Reading { unit: Some(unit(u)), ..*r })
+            .map(|r| Reading {
+                unit: Some(unit(u)),
+                ..*r
+            })
             .ok_or_else(|| format!("{key} is measured in {u}"))?,
         None => match parsed.readings.iter().find(|r| r.unit.is_some()) {
             Some(r) => *r,
@@ -334,7 +434,11 @@ pub struct ValueForm {
 impl ValueForm {
     /// Compares with one stored attribute value.
     pub fn matches(&self, stored: &str) -> bool {
-        if self.prefix_match { stored.starts_with(&self.form) } else { stored == self.form }
+        if self.prefix_match {
+            stored.starts_with(&self.form)
+        } else {
+            stored == self.form
+        }
     }
 
     /// Finds the form inside free text such as a name, not as part of a longer
@@ -366,21 +470,33 @@ pub fn loose_value(s: &str) -> Option<ValueForm> {
     let parsed = parse(&fix_lookalikes(s))?;
     // A bare prefix wins over a unit: `1m` means "1 milli-anything", which
     // also covers 1 metre.
-    if let Some(r) = parsed.readings.iter().find(|r| r.unit.is_none() && r.exp != 0) {
+    if let Some(r) = parsed
+        .readings
+        .iter()
+        .find(|r| r.unit.is_none() && r.exp != 0)
+    {
         let form = standard_form(&parsed, *r)?;
         // `1000m` is just 1: too vague to search as a value.
         if form.ends_with(|c: char| c.is_ascii_digit()) {
             return None;
         }
-        return Some(ValueForm { form, prefix_match: true });
+        return Some(ValueForm {
+            form,
+            prefix_match: true,
+        });
     }
     let r = parsed.readings.iter().find(|r| r.unit.is_some())?;
-    Some(ValueForm { form: standard_form(&parsed, *r)?, prefix_match: false })
+    Some(ValueForm {
+        form: standard_form(&parsed, *r)?,
+        prefix_match: false,
+    })
 }
 
 fn is_plain_number(word: &str) -> bool {
     word.chars().any(|c| c.is_ascii_digit())
-        && word.chars().all(|c| c.is_ascii_digit() || c == '.' || c == ',')
+        && word
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == '.' || c == ',')
 }
 
 /// Splits a search into terms. A number followed by a unit word is one term,
@@ -425,7 +541,10 @@ mod tests {
         let err = check(key, value)
             .err()
             .unwrap_or_else(|| panic!("{key}={value:?} should be refused"));
-        assert!(err.contains(expected), "{key}={value:?}: expected {expected:?} in {err:?}");
+        assert!(
+            err.contains(expected),
+            "{key}={value:?}: expected {expected:?} in {err:?}"
+        );
     }
 
     #[test]
@@ -461,7 +580,11 @@ mod tests {
             ("tolerance", "±1 %"),
             ("cross_section", "0.34 mm²"),
         ] {
-            assert_eq!(passes(key, value), value, "{key}={value:?} must be stored as is");
+            assert_eq!(
+                passes(key, value),
+                value,
+                "{key}={value:?} must be stored as is"
+            );
         }
     }
 
@@ -578,7 +701,10 @@ mod tests {
             assert_eq!(terms.len(), 1, "{q:?}: {terms:?}");
             assert_eq!(
                 terms[0].value,
-                Some(ValueForm { form: form.to_string(), prefix_match }),
+                Some(ValueForm {
+                    form: form.to_string(),
+                    prefix_match
+                }),
                 "{q:?}"
             );
         }
@@ -586,8 +712,14 @@ mod tests {
 
     #[test]
     fn number_and_unit_words_join_into_one_term() {
-        assert_eq!(search_terms("10 kΩ"), vec![term("10 kΩ", Some(("10 kΩ", false)))]);
-        assert_eq!(search_terms("100 nF"), vec![term("100 nF", Some(("100 nF", false)))]);
+        assert_eq!(
+            search_terms("10 kΩ"),
+            vec![term("10 kΩ", Some(("10 kΩ", false)))]
+        );
+        assert_eq!(
+            search_terms("100 nF"),
+            vec![term("100 nF", Some(("100 nF", false)))]
+        );
     }
 
     #[test]
@@ -604,7 +736,11 @@ mod tests {
             vec![term("10k", Some(("10 k", true))), term("resistor", None)]
         );
         assert_eq!(search_terms("glass"), vec![term("glas", None)]);
-        assert_eq!(search_terms("pcs"), vec![term("pcs", None)], "short words keep their s");
+        assert_eq!(
+            search_terms("pcs"),
+            vec![term("pcs", None)],
+            "short words keep their s"
+        );
     }
 
     #[test]

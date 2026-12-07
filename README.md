@@ -67,6 +67,9 @@ private network.
 
 ### Tests
 
+CI runs `cargo fmt --check`, `cargo clippy -- -D warnings` and the tests on every
+push. Locally:
+
 ```sh
 docker run -d --name labstash-test-db -e POSTGRES_PASSWORD=postgres -p 55432:5432 postgres:17
 cargo test
@@ -166,7 +169,7 @@ tests/            API tests
 docs/             writing conventions
 ```
 
-[PLAN.md](PLAN.md) holds the design decisions and milestones.
+[docs/PLAN.md](docs/PLAN.md) holds the design decisions and milestones.
 
 ## Status
 
@@ -177,4 +180,4 @@ OpenAPI description and a separate React web UI.
 
 ## License
 
-MIT
+[MIT](LICENSE)

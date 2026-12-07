@@ -69,7 +69,9 @@ pub async fn apply(pool: &PgPool, auth: &Auth, new: NewOperation) -> Result<Outc
     auth::require(auth, Scope::StockWrite)?;
     check_request_id(&new.request_id)?;
     if new.lines.is_empty() {
-        return Err(AppError::Unprocessable("an operation needs at least one line".into()));
+        return Err(AppError::Unprocessable(
+            "an operation needs at least one line".into(),
+        ));
     }
     if new.lines.iter().any(|l| l.delta == 0) {
         return Err(AppError::Unprocessable("delta can't be 0".into()));
@@ -91,7 +93,12 @@ pub async fn apply(pool: &PgPool, auth: &Auth, new: NewOperation) -> Result<Outc
 
 /// Reverses operation `id` with a new operation. Each operation can be undone once;
 /// undoing an undo redoes it.
-pub async fn undo(pool: &PgPool, auth: &Auth, id: i64, request_id: String) -> Result<Outcome, AppError> {
+pub async fn undo(
+    pool: &PgPool,
+    auth: &Auth,
+    id: i64,
+    request_id: String,
+) -> Result<Outcome, AppError> {
     auth::require(auth, Scope::StockWrite)?;
     check_request_id(&request_id)?;
 
@@ -105,26 +112,50 @@ pub async fn undo(pool: &PgPool, auth: &Auth, id: i64, request_id: String) -> Re
     }
 
     let original = load(&mut tx, id).await?.ok_or(AppError::NotFound)?;
-    let already: Option<i64> = sqlx::query_scalar("SELECT id FROM operation WHERE reverses_id = $1")
-        .bind(id)
-        .fetch_optional(&mut *tx)
-        .await?;
+    let already: Option<i64> =
+        sqlx::query_scalar("SELECT id FROM operation WHERE reverses_id = $1")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
     if let Some(undo_id) = already {
-        return Err(AppError::Conflict(format!("operation {id} was already undone by {undo_id}")));
+        return Err(AppError::Conflict(format!(
+            "operation {id} was already undone by {undo_id}"
+        )));
     }
 
-    let lines = original.lines.into_iter().map(|l| Line { delta: -l.delta, ..l }).collect();
-    let op = record(&mut tx, auth, &request_id, Some(format!("undo {id}")), Some(id), lines).await?;
+    let lines = original
+        .lines
+        .into_iter()
+        .map(|l| Line {
+            delta: -l.delta,
+            ..l
+        })
+        .collect();
+    let op = record(
+        &mut tx,
+        auth,
+        &request_id,
+        Some(format!("undo {id}")),
+        Some(id),
+        lines,
+    )
+    .await?;
     tx.commit().await?;
     Ok(Outcome::Created(op))
 }
 
 /// Newest first. `before` and `limit` page through the history.
-pub async fn list(pool: &PgPool, auth: &Auth, query: OperationQuery) -> Result<Vec<Operation>, AppError> {
+pub async fn list(
+    pool: &PgPool,
+    auth: &Auth,
+    query: OperationQuery,
+) -> Result<Vec<Operation>, AppError> {
     auth::require(auth, Scope::Read)?;
     let limit = query.limit.unwrap_or(DEFAULT_LIMIT);
     if !(1..=MAX_LIMIT).contains(&limit) {
-        return Err(AppError::Unprocessable(format!("limit must be 1 to {MAX_LIMIT}")));
+        return Err(AppError::Unprocessable(format!(
+            "limit must be 1 to {MAX_LIMIT}"
+        )));
     }
     let rows = sqlx::query_as::<_, OperationRow>(
         "SELECT id, actor_id, request_id, reason, reverses_id, created_at FROM operation o
@@ -175,7 +206,9 @@ async fn record(
             .bind(line.item_id)
             .fetch_optional(&mut **tx)
             .await?
-            .ok_or_else(|| AppError::Unprocessable(format!("item {} doesn't exist", line.item_id)))?;
+            .ok_or_else(|| {
+                AppError::Unprocessable(format!("item {} doesn't exist", line.item_id))
+            })?;
         if tracking != Tracking::Quantity {
             return Err(AppError::Unprocessable(format!(
                 "item {} isn't tracked by quantity; levels and units come in M6",
@@ -190,13 +223,14 @@ async fn record(
                 AppError::Unprocessable(format!("location {} doesn't exist", line.location_id))
             })?;
 
-        let current: i64 =
-            sqlx::query_scalar("SELECT quantity FROM stock WHERE item_id = $1 AND location_id = $2")
-                .bind(line.item_id)
-                .bind(line.location_id)
-                .fetch_optional(&mut **tx)
-                .await?
-                .unwrap_or(0);
+        let current: i64 = sqlx::query_scalar(
+            "SELECT quantity FROM stock WHERE item_id = $1 AND location_id = $2",
+        )
+        .bind(line.item_id)
+        .bind(line.location_id)
+        .fetch_optional(&mut **tx)
+        .await?
+        .unwrap_or(0);
         let after = current + line.delta;
         if after < 0 {
             return Err(AppError::Conflict(format!(
@@ -260,7 +294,10 @@ async fn load(tx: &mut Transaction<'_, Postgres>, id: i64) -> Result<Option<Oper
 }
 
 /// Works on a transaction or a plain connection: both deref to `PgConnection`.
-async fn load_lines(conn: &mut sqlx::PgConnection, operation_id: i64) -> Result<Vec<Line>, AppError> {
+async fn load_lines(
+    conn: &mut sqlx::PgConnection,
+    operation_id: i64,
+) -> Result<Vec<Line>, AppError> {
     let lines = sqlx::query_as::<_, Line>(
         "SELECT item_id, location_id, delta FROM movement WHERE operation_id = $1 ORDER BY id",
     )
@@ -284,11 +321,15 @@ fn with_lines(row: OperationRow, lines: Vec<Line>) -> Operation {
 
 fn check_request_id(request_id: &str) -> Result<(), AppError> {
     if request_id.trim().is_empty() || request_id.len() > 100 {
-        return Err(AppError::Unprocessable("request_id must be 1 to 100 characters".into()));
+        return Err(AppError::Unprocessable(
+            "request_id must be 1 to 100 characters".into(),
+        ));
     }
     Ok(())
 }
 
 fn request_id_taken(request_id: &str) -> AppError {
-    AppError::Conflict(format!("request_id \"{request_id}\" was already used for a different operation"))
+    AppError::Conflict(format!(
+        "request_id \"{request_id}\" was already used for a different operation"
+    ))
 }

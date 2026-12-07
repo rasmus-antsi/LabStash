@@ -70,7 +70,11 @@ When a call fails, the error message says how to fix it.";
 
 /// Mounts /mcp: the key check first, then rmcp.
 pub fn routes(state: &AppState) -> Router<AppState> {
-    let mut hosts = vec!["localhost".to_string(), "127.0.0.1".to_string(), "::1".to_string()];
+    let mut hosts = vec![
+        "localhost".to_string(),
+        "127.0.0.1".to_string(),
+        "::1".to_string(),
+    ];
     hosts.extend(state.config.public_host.clone());
 
     let config = StreamableHttpServerConfig::default()
@@ -220,13 +224,20 @@ impl Labstash {
         Self { pool }
     }
 
-    #[tool(description = "List all locations: shelves, positions, projects and loans, with codes and parent ids.")]
-    async fn list_locations(&self, Extension(parts): Extension<Parts>) -> Result<CallToolResult, ErrorData> {
+    #[tool(
+        description = "List all locations: shelves, positions, projects and loans, with codes and parent ids."
+    )]
+    async fn list_locations(
+        &self,
+        Extension(parts): Extension<Parts>,
+    ) -> Result<CallToolResult, ErrorData> {
         let auth = caller(&parts)?;
         reply(locations::list(&self.pool, &auth).await)
     }
 
-    #[tool(description = "Find items and see where they are and how many. Each result has total and stock (location code and quantity per location). Use this to answer 'where are the 10k resistors and how many do I have?'")]
+    #[tool(
+        description = "Find items and see where they are and how many. Each result has total and stock (location code and quantity per location). Use this to answer 'where are the 10k resistors and how many do I have?'"
+    )]
     async fn search_items(
         &self,
         Extension(parts): Extension<Parts>,
@@ -252,7 +263,9 @@ impl Labstash {
         reply(items::get(&self.pool, &auth, args.item_id).await)
     }
 
-    #[tool(description = "What's in a location: its child positions and every item stored in it or in its positions, with quantities. Use for 'what's in P1-001?' or 'what's on shelf P1?'")]
+    #[tool(
+        description = "What's in a location: its child positions and every item stored in it or in its positions, with quantities. Use for 'what's in P1-001?' or 'what's on shelf P1?'"
+    )]
     async fn get_location(
         &self,
         Extension(parts): Extension<Parts>,
@@ -267,7 +280,9 @@ impl Labstash {
         reply(result)
     }
 
-    #[tool(description = "Add a new item to the catalog (no stock yet; use move_stock to add some). Search first: names are unique. Values must be in SI form; the error says how to fix one.")]
+    #[tool(
+        description = "Add a new item to the catalog (no stock yet; use move_stock to add some). Search first: names are unique. Values must be in SI form; the error says how to fix one."
+    )]
     async fn create_item(
         &self,
         Extension(parts): Extension<Parts>,
@@ -278,7 +293,9 @@ impl Labstash {
         reply(items::create(&self.pool, &auth, new).await)
     }
 
-    #[tool(description = "Add a location: a shelf (P3), a position in a shelf (P3-001, with parent_id), a project or a loan.")]
+    #[tool(
+        description = "Add a location: a shelf (P3), a position in a shelf (P3-001, with parent_id), a project or a loan."
+    )]
     async fn create_location(
         &self,
         Extension(parts): Extension<Parts>,
@@ -289,7 +306,9 @@ impl Labstash {
         reply(locations::create(&self.pool, &auth, new).await)
     }
 
-    #[tool(description = "Change stock of a quantity item. Only to_location_id: add new stock. Only from_location_id: take out (used, thrown away). Both: move. Returns the operation; keep its id to undo.")]
+    #[tool(
+        description = "Change stock of a quantity item. Only to_location_id: add new stock. Only from_location_id: take out (used, thrown away). Both: move. Returns the operation; keep its id to undo."
+    )]
     async fn move_stock(
         &self,
         Extension(parts): Extension<Parts>,
@@ -297,25 +316,41 @@ impl Labstash {
     ) -> Result<CallToolResult, ErrorData> {
         let auth = caller(&parts)?;
         if args.quantity <= 0 {
-            return reply::<()>(Err(AppError::Unprocessable("quantity must be more than 0".into())));
+            return reply::<()>(Err(AppError::Unprocessable(
+                "quantity must be more than 0".into(),
+            )));
         }
         let mut lines = Vec::new();
         if let Some(from) = args.from_location_id {
-            lines.push(Line { item_id: args.item_id, location_id: from, delta: -args.quantity });
+            lines.push(Line {
+                item_id: args.item_id,
+                location_id: from,
+                delta: -args.quantity,
+            });
         }
         if let Some(to) = args.to_location_id {
-            lines.push(Line { item_id: args.item_id, location_id: to, delta: args.quantity });
+            lines.push(Line {
+                item_id: args.item_id,
+                location_id: to,
+                delta: args.quantity,
+            });
         }
         if lines.is_empty() {
             return reply::<()>(Err(AppError::Unprocessable(
                 "give from_location_id, to_location_id or both".into(),
             )));
         }
-        let new = NewOperation { request_id: args.request_id, reason: args.reason, lines };
+        let new = NewOperation {
+            request_id: args.request_id,
+            reason: args.reason,
+            lines,
+        };
         reply(stock::apply(&self.pool, &auth, new).await.map(operation))
     }
 
-    #[tool(description = "Undo an operation from move_stock by recording the opposite change. Each operation can be undone once.")]
+    #[tool(
+        description = "Undo an operation from move_stock by recording the opposite change. Each operation can be undone once."
+    )]
     async fn undo_operation(
         &self,
         Extension(parts): Extension<Parts>,
@@ -338,11 +373,9 @@ impl ServerHandler for Labstash {
 
 /// The caller, put there by `require_key`.
 fn caller(parts: &Parts) -> Result<Auth, ErrorData> {
-    parts
-        .extensions
-        .get::<Auth>()
-        .cloned()
-        .ok_or_else(|| ErrorData::internal_error("request reached a tool without a key check", None))
+    parts.extensions.get::<Auth>().cloned().ok_or_else(|| {
+        ErrorData::internal_error("request reached a tool without a key check", None)
+    })
 }
 
 /// A new operation or a replayed retry look the same to Claude.
@@ -354,7 +387,8 @@ fn operation(outcome: Outcome) -> stock::Operation {
 
 /// Tool arguments to the domain's input type, through JSON (same field names).
 fn convert<A: Serialize, T: for<'de> Deserialize<'de>>(args: A) -> Result<T, ErrorData> {
-    let value = serde_json::to_value(args).map_err(|e| ErrorData::invalid_params(e.to_string(), None))?;
+    let value =
+        serde_json::to_value(args).map_err(|e| ErrorData::invalid_params(e.to_string(), None))?;
     serde_json::from_value(value).map_err(|e| ErrorData::invalid_params(e.to_string(), None))
 }
 

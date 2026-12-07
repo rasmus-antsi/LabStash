@@ -28,7 +28,10 @@ async fn create(
     auth: Auth,
     Json(new): Json<NewKey>,
 ) -> Result<(StatusCode, Json<CreatedKey>), AppError> {
-    Ok((StatusCode::CREATED, Json(keys::create(&pool, &auth, new).await?)))
+    Ok((
+        StatusCode::CREATED,
+        Json(keys::create(&pool, &auth, new).await?),
+    ))
 }
 
 async fn revoke(

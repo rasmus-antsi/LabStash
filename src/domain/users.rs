@@ -104,7 +104,9 @@ pub async fn create(pool: &PgPool, auth: &Auth, new: NewActor) -> Result<Actor, 
     let password_hash = match (new.kind, &new.email, new.password) {
         (ActorKind::User, Some(_), Some(password)) => Some(hash_password(password).await?),
         (ActorKind::User, _, _) => {
-            return Err(AppError::Unprocessable("users need email and password".into()));
+            return Err(AppError::Unprocessable(
+                "users need email and password".into(),
+            ));
         }
         (ActorKind::Agent, None, None) if new.role != Role::Owner => None,
         (ActorKind::Agent, _, _) => {
@@ -156,7 +158,9 @@ pub async fn patch(
         .fetch_one(&mut *tx)
         .await?;
         if other_owners == 0 {
-            return Err(AppError::Unprocessable("can't remove the last active owner".into()));
+            return Err(AppError::Unprocessable(
+                "can't remove the last active owner".into(),
+            ));
         }
     }
 
@@ -214,7 +218,8 @@ pub async fn setup(
     .bind(password_hash)
     .fetch_one(&mut *tx)
     .await?;
-    let CreatedKey { key, .. } = keys::insert(&mut tx, actor.id, "setup", &Scope::ALL, None).await?;
+    let CreatedKey { key, .. } =
+        keys::insert(&mut tx, actor.id, "setup", &Scope::ALL, None).await?;
     tx.commit().await?;
     Ok(SetupResponse { actor, key })
 }
@@ -238,7 +243,11 @@ pub async fn login(pool: &PgPool, req: LoginRequest) -> Result<LoginResponse, Ap
     // Run Argon2 even when there's no usable account, so a fast 401 doesn't
     // reveal that an email is unknown or disabled.
     let (id, hash) = match row {
-        Some(LoginRow { id, password_hash: Some(hash), disabled_at: None }) => (Some(id), Some(hash)),
+        Some(LoginRow {
+            id,
+            password_hash: Some(hash),
+            disabled_at: None,
+        }) => (Some(id), Some(hash)),
         _ => (None, None),
     };
     let valid = verify_password(req.password, hash).await?;
@@ -249,14 +258,16 @@ pub async fn login(pool: &PgPool, req: LoginRequest) -> Result<LoginResponse, Ap
     // All scopes: the role limits what the key can do, and a later role change
     // takes effect without logging in again.
     let mut tx = crate::db::begin_write(pool).await?;
-    let expires_at: String =
-        sqlx::query_scalar("SELECT utc_text(now() + $1::interval)")
-            .bind(LOGIN_KEY_LIFETIME)
-            .fetch_one(&mut *tx)
-            .await?;
+    let expires_at: String = sqlx::query_scalar("SELECT utc_text(now() + $1::interval)")
+        .bind(LOGIN_KEY_LIFETIME)
+        .fetch_one(&mut *tx)
+        .await?;
     let created = keys::insert(&mut tx, id, "login", &Scope::ALL, Some(&expires_at)).await?;
     tx.commit().await?;
-    Ok(LoginResponse { key: created.key, expires_at: created.info.expires_at })
+    Ok(LoginResponse {
+        key: created.key,
+        expires_at: created.info.expires_at,
+    })
 }
 
 /// Argon2 is slow on purpose. `spawn_blocking` runs it on a thread meant for
@@ -282,7 +293,9 @@ async fn verify_password(password: String, hash: Option<String>) -> Result<bool,
     tokio::task::spawn_blocking(move || {
         let argon2 = Argon2::default();
         match hash {
-            Some(hash) => argon2.verify_password(password.as_bytes(), hash.as_str()).is_ok(),
+            Some(hash) => argon2
+                .verify_password(password.as_bytes(), hash.as_str())
+                .is_ok(),
             None => {
                 let _ = argon2.verify_password(password.as_bytes(), DUMMY_HASH.as_str());
                 false

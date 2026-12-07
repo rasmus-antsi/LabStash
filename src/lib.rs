@@ -19,7 +19,10 @@ use sqlx::{PgPool, postgres::PgPoolOptions};
 /// Connects to Postgres (`postgres://user:pass@host:5432/db`) and runs migrations.
 /// On Railway the URL points at the private network (`*.railway.internal`).
 pub async fn connect(url: &str) -> Result<PgPool, Box<dyn std::error::Error>> {
-    let pool = PgPoolOptions::new().max_connections(10).connect(url).await?;
+    let pool = PgPoolOptions::new()
+        .max_connections(10)
+        .connect(url)
+        .await?;
     sqlx::migrate!().run(&pool).await?;
     Ok(pool)
 }
@@ -49,7 +52,10 @@ impl FromRef<AppState> for PgPool {
 }
 
 pub fn app(pool: PgPool, config: Config) -> Router {
-    let state = AppState { pool, config: Arc::new(config) };
+    let state = AppState {
+        pool,
+        config: Arc::new(config),
+    };
     Router::new()
         .route("/health", get(health))
         .merge(http::users::routes())

@@ -10,8 +10,7 @@ use crate::{
     AppState,
     auth::Auth,
     domain::users::{
-        self, Actor, ActorPatch, LoginRequest, LoginResponse, NewActor, SetupRequest,
-        SetupResponse,
+        self, Actor, ActorPatch, LoginRequest, LoginResponse, NewActor, SetupRequest, SetupResponse,
     },
     error::AppError,
 };
@@ -29,7 +28,10 @@ async fn setup(
     Json(req): Json<SetupRequest>,
 ) -> Result<(StatusCode, Json<SetupResponse>), AppError> {
     let token = state.config.bootstrap_token.as_deref();
-    Ok((StatusCode::CREATED, Json(users::setup(&state.pool, token, req).await?)))
+    Ok((
+        StatusCode::CREATED,
+        Json(users::setup(&state.pool, token, req).await?),
+    ))
 }
 
 async fn login(
@@ -48,7 +50,10 @@ async fn create(
     auth: Auth,
     Json(new): Json<NewActor>,
 ) -> Result<(StatusCode, Json<Actor>), AppError> {
-    Ok((StatusCode::CREATED, Json(users::create(&pool, &auth, new).await?)))
+    Ok((
+        StatusCode::CREATED,
+        Json(users::create(&pool, &auth, new).await?),
+    ))
 }
 
 async fn update(

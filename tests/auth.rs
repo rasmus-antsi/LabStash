@@ -43,7 +43,11 @@ async fn setup_with_wrong_token_is_401() {
 
 #[tokio::test]
 async fn setup_without_configured_token_is_401() {
-    let app = test_app_with(labstash::Config { bootstrap_token: None, ..Default::default() }).await;
+    let app = test_app_with(labstash::Config {
+        bootstrap_token: None,
+        ..Default::default()
+    })
+    .await;
     let (status, body) = send(&app, "POST", "/v1/setup", None, Some(setup_body(""))).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
 }
@@ -133,8 +137,14 @@ async fn revoked_key_is_401() {
     let (status, _) = send(&app, "GET", "/v1/locations", Some(key), None).await;
     assert_eq!(status, StatusCode::OK, "works before revoking");
 
-    let (status, body) =
-        send(&app, "DELETE", &format!("/v1/keys/{}", created["id"]), Some(&owner), None).await;
+    let (status, body) = send(
+        &app,
+        "DELETE",
+        &format!("/v1/keys/{}", created["id"]),
+        Some(&owner),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
 
     let (status, body) = send(&app, "GET", "/v1/locations", Some(key), None).await;
@@ -152,8 +162,7 @@ async fn expired_key_is_401() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
 
-    let (status, body) =
-        send(&app, "GET", "/v1/locations", created["key"].as_str(), None).await;
+    let (status, body) = send(&app, "GET", "/v1/locations", created["key"].as_str(), None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
 }
 
@@ -187,7 +196,11 @@ async fn disabled_user_is_401() {
         Some(json!({"email": "editor@example.com", "password": "editor-password"})),
     )
     .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED, "disabled users can't log in: {body}");
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "disabled users can't log in: {body}"
+    );
 }
 
 // ---- 403: you can't do that ----
@@ -256,8 +269,10 @@ async fn editor_cannot_manage_users() {
         "POST",
         "/v1/users",
         Some(&editor),
-        Some(json!({"kind": "user", "name": "Sneaky", "email": "s@example.com",
-                    "role": "owner", "password": "pw-sneaky"})),
+        Some(
+            json!({"kind": "user", "name": "Sneaky", "email": "s@example.com",
+                    "role": "owner", "password": "pw-sneaky"}),
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
@@ -271,7 +286,9 @@ async fn setup_with_short_password_is_422() {
         "POST",
         "/v1/setup",
         None,
-        Some(json!({"token": BOOTSTRAP, "name": "Owner", "email": OWNER_EMAIL, "password": "short"})),
+        Some(
+            json!({"token": BOOTSTRAP, "name": "Owner", "email": OWNER_EMAIL, "password": "short"}),
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");

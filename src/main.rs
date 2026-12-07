@@ -4,7 +4,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let port = std::env::var("PORT").unwrap_or_else(|_| "3000".to_string());
 
     let config = labstash::Config {
-        bootstrap_token: std::env::var("BOOTSTRAP_TOKEN").ok().filter(|t| !t.is_empty()),
+        bootstrap_token: std::env::var("BOOTSTRAP_TOKEN")
+            .ok()
+            .filter(|t| !t.is_empty()),
         public_host: std::env::var("PUBLIC_HOST").ok().filter(|h| !h.is_empty()),
     };
 

@@ -171,11 +171,19 @@ pub async fn get(pool: &PgPool, auth: &Auth, id: i64) -> Result<Item, AppError> 
     .fetch_optional(pool)
     .await?
     .ok_or(AppError::NotFound)?;
-    let stock = load_stock(pool, Some(id)).await?.remove(&id).unwrap_or_default();
+    let stock = load_stock(pool, Some(id))
+        .await?
+        .remove(&id)
+        .unwrap_or_default();
     row.into_item(stock)
 }
 
-pub async fn patch(pool: &PgPool, auth: &Auth, id: i64, patch: ItemPatch) -> Result<Item, AppError> {
+pub async fn patch(
+    pool: &PgPool,
+    auth: &Auth,
+    id: i64,
+    patch: ItemPatch,
+) -> Result<Item, AppError> {
     auth::require(auth, Scope::CatalogWrite)?;
     let mut tx = crate::db::begin_write(pool).await?;
 
@@ -238,7 +246,10 @@ pub async fn patch(pool: &PgPool, auth: &Auth, id: i64, patch: ItemPatch) -> Res
     .map_err(|e| name_taken(e.into(), &name))?;
     tx.commit().await?;
 
-    let stock = load_stock(pool, Some(id)).await?.remove(&id).unwrap_or_default();
+    let stock = load_stock(pool, Some(id))
+        .await?
+        .remove(&id)
+        .unwrap_or_default();
     row.into_item(stock)
 }
 
@@ -278,7 +289,9 @@ pub async fn search(pool: &PgPool, auth: &Auth, search: ItemSearch) -> Result<Ve
         let attributes: Map<String, Value> = serde_json::from_str(&row.attributes)
             .map_err(|e| AppError::Internal(format!("item {} attributes: {e}", row.id)))?;
         let all_match = terms.iter().all(|t| term_matches(&row, &attributes, t))
-            && filters.iter().all(|(key, f)| f.matches(attributes.get(key)));
+            && filters
+                .iter()
+                .all(|(key, f)| f.matches(attributes.get(key)));
         if all_match {
             let lines = stock.remove(&row.id).unwrap_or_default();
             found.push(row.into_item(lines)?);
@@ -331,7 +344,9 @@ fn term_matches(row: &ItemRow, attributes: &Map<String, Value>, term: &Term) -> 
         }
         None => {
             let fields = free_text.into_iter().flatten().chain(row.category.as_ref());
-            fields.chain(attr_texts.iter()).any(|t| t.to_lowercase().contains(&lower))
+            fields
+                .chain(attr_texts.iter())
+                .any(|t| t.to_lowercase().contains(&lower))
         }
     }
 }
@@ -366,7 +381,9 @@ fn merge_attributes(
 ) -> Result<(), AppError> {
     for (key, value) in changes {
         let key_ok = key.starts_with(|c: char| c.is_ascii_lowercase())
-            && key.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+            && key
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
         if !key_ok {
             return Err(AppError::Unprocessable(format!(
                 "attribute key \"{key}\": use lowercase letters, digits and _"

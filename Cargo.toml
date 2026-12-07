@@ -2,6 +2,13 @@
 name = "labstash"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.88"
+description = "Headless inventory server for a DIY lab, with a REST API and MCP for AI assistants"
+license = "MIT"
+readme = "README.md"
+keywords = ["inventory", "mcp", "axum", "electronics", "maker"]
+categories = ["web-programming::http-server"]
+publish = false
 
 [dependencies]
 argon2 = "0.6.0"
@@ -14,7 +21,6 @@ serde_json = "1.0.157"
 sha2 = "0.11.3"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "migrate", "macros"] }
 tokio = { version = "1.54.1", features = ["full"] }
-tower-http = { version = "0.7.1", features = ["cors"] }
 
 [dev-dependencies]
 tower = { version = "0.5.3", features = ["util"] }
@@ -22,7 +28,4 @@ tower = { version = "0.5.3", features = ["util"] }
 # Argon2 is deliberately slow; unoptimized it takes about a second per hash,
 # which makes `cargo test` and `cargo run` crawl. Optimize just these crates in dev.
 [profile.dev.package.argon2]
-opt-level = 3
-
-[profile.dev.package.blake2]
 opt-level = 3

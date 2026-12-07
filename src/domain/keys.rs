@@ -94,7 +94,14 @@ pub async fn create(pool: &PgPool, auth: &Auth, new: NewKey) -> Result<CreatedKe
     };
 
     let mut tx = crate::db::begin_write(pool).await?;
-    let created = insert(&mut tx, actor_id, &new.name, &new.scopes, expires_at.as_deref()).await?;
+    let created = insert(
+        &mut tx,
+        actor_id,
+        &new.name,
+        &new.scopes,
+        expires_at.as_deref(),
+    )
+    .await?;
     tx.commit().await?;
     Ok(created)
 }
@@ -140,7 +147,10 @@ pub(crate) async fn insert(
     .bind(expires_at)
     .fetch_one(&mut **tx)
     .await?;
-    Ok(CreatedKey { info: row.try_into()?, key })
+    Ok(CreatedKey {
+        info: row.try_into()?,
+        key,
+    })
 }
 
 /// Rewrites any timestamp Postgres understands into our stored format, so string
