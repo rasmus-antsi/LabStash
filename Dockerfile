@@ -1,6 +1,6 @@
-# Labstash: one binary, one SQLite file.
+# Labstash: one binary; the database is Postgres (DATABASE_URL).
 # Build: docker build -t labstash .
-# Run:   docker run -p 8080:8080 -v labstash-data:/data -e BOOTSTRAP_TOKEN=... labstash
+# Run:   docker run -p 8080:8080 -e DATABASE_URL=postgres://... -e BOOTSTRAP_TOKEN=... labstash
 
 # ---- build ----
 FROM rust:1.99-slim-trixie AS build
@@ -22,14 +22,12 @@ COPY src ./src
 RUN touch src/main.rs src/lib.rs && cargo build --release --locked
 
 # ---- run ----
-# SQLite is compiled in (sqlx's bundled feature), so a bare Debian image is enough.
+# No TLS or database client libraries are linked, so a bare Debian image is enough.
 FROM debian:trixie-slim
 COPY --from=build /app/target/release/labstash /usr/local/bin/labstash
 
-# Runs as root because Railway mounts volumes owned by root; a non-root user
-# couldn't create the database file in /data.
-# No VOLUME line: Railway refuses it. Attach a volume at /data in Railway instead.
-ENV DATABASE_URL=sqlite:///data/labstash.db \
-    PORT=8080
+RUN useradd --system --uid 10001 labstash
+USER labstash
+ENV PORT=8080
 EXPOSE 8080
 CMD ["labstash"]

@@ -5,7 +5,7 @@ use axum::{
     routing::{get, post},
 };
 use serde::Deserialize;
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 use crate::{
     AppState,
@@ -34,7 +34,7 @@ fn respond(outcome: Outcome) -> (StatusCode, Json<Operation>) {
 }
 
 async fn list(
-    State(pool): State<SqlitePool>,
+    State(pool): State<PgPool>,
     auth: Auth,
     Query(query): Query<OperationQuery>,
 ) -> Result<Json<Vec<Operation>>, AppError> {
@@ -42,7 +42,7 @@ async fn list(
 }
 
 async fn create(
-    State(pool): State<SqlitePool>,
+    State(pool): State<PgPool>,
     auth: Auth,
     Json(new): Json<NewOperation>,
 ) -> Result<(StatusCode, Json<Operation>), AppError> {
@@ -50,7 +50,7 @@ async fn create(
 }
 
 async fn undo(
-    State(pool): State<SqlitePool>,
+    State(pool): State<PgPool>,
     auth: Auth,
     Path(id): Path<i64>,
     Json(req): Json<UndoRequest>,

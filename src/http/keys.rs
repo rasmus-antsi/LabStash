@@ -4,7 +4,7 @@ use axum::{
     http::StatusCode,
     routing::{delete, get},
 };
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 use crate::{
     AppState,
@@ -19,12 +19,12 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/keys/{id}", delete(revoke))
 }
 
-async fn list(State(pool): State<SqlitePool>, auth: Auth) -> Result<Json<Vec<ApiKey>>, AppError> {
+async fn list(State(pool): State<PgPool>, auth: Auth) -> Result<Json<Vec<ApiKey>>, AppError> {
     Ok(Json(keys::list(&pool, &auth).await?))
 }
 
 async fn create(
-    State(pool): State<SqlitePool>,
+    State(pool): State<PgPool>,
     auth: Auth,
     Json(new): Json<NewKey>,
 ) -> Result<(StatusCode, Json<CreatedKey>), AppError> {
@@ -32,7 +32,7 @@ async fn create(
 }
 
 async fn revoke(
-    State(pool): State<SqlitePool>,
+    State(pool): State<PgPool>,
     auth: Auth,
     Path(id): Path<i64>,
 ) -> Result<StatusCode, AppError> {

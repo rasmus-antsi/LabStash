@@ -27,7 +27,7 @@ use rmcp::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 use crate::{
     AppState,
@@ -104,7 +104,7 @@ async fn require_key(State(state): State<AppState>, request: Request, next: Next
 
 #[derive(Clone)]
 pub struct Labstash {
-    pool: SqlitePool,
+    pool: PgPool,
 }
 
 // ---- tool arguments (doc comments become the descriptions Claude sees) ----
@@ -216,7 +216,7 @@ pub struct UndoArgs {
 
 #[tool_router]
 impl Labstash {
-    pub fn new(pool: SqlitePool) -> Self {
+    pub fn new(pool: PgPool) -> Self {
         Self { pool }
     }
 

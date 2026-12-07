@@ -487,22 +487,43 @@ async fn history_pages_with_limit_and_before() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }
 
-// Two worker threads, so the requests really overlap.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn two_requests_at_once_cannot_spend_the_same_parts() {
+// Several worker threads and eight requests at once, so they really overlap.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn requests_at_once_cannot_spend_the_same_parts() {
     let lab = std::sync::Arc::new(lab().await);
     lab.add("add-1", 20).await;
-    let take = |request_id: &'static str| {
-        let lab = lab.clone();
-        tokio::spawn(async move {
-            lab.operate(request_id, json!([{"item_id": lab.resistor, "location_id": lab.bin, "delta": -15}]))
-                .await
+    // Open enough database connections first; otherwise the first request
+    // finishes while the others are still connecting, and nothing overlaps.
+    let warm: Vec<_> = (0..8)
+        .map(|_| {
+            let lab = lab.clone();
+            tokio::spawn(async move { lab.item(lab.resistor).await })
         })
-    };
-    let (a, b) = tokio::join!(take("take-a"), take("take-b"));
-    let (a, b) = (a.unwrap(), b.unwrap());
-    let mut statuses = [a.0, b.0];
-    statuses.sort();
-    assert_eq!(statuses, [StatusCode::CREATED, StatusCode::CONFLICT], "{} / {}", a.1, b.1);
+        .collect();
+    for task in warm {
+        task.await.unwrap();
+    }
+    let tasks: Vec<_> = (0..8)
+        .map(|n| {
+            let lab = lab.clone();
+            tokio::spawn(async move {
+                lab.operate(
+                    &format!("take-{n}"),
+                    json!([{"item_id": lab.resistor, "location_id": lab.bin, "delta": -15}]),
+                )
+                .await
+                .0
+            })
+        })
+        .collect();
+    let mut created = 0;
+    for task in tasks {
+        match task.await.unwrap() {
+            StatusCode::CREATED => created += 1,
+            StatusCode::CONFLICT => {}
+            other => panic!("unexpected {other}"),
+        }
+    }
+    assert_eq!(created, 1, "20 in stock covers exactly one take of 15");
     assert_eq!(lab.resistor_stock().await.1, 5);
 }

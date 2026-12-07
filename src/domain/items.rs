@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use sqlx::{FromRow, SqlitePool};
+use sqlx::{FromRow, PgPool};
 
 use super::{double_option, locations::LocationKind};
 use crate::{
@@ -16,7 +16,7 @@ use crate::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
 #[serde(rename_all = "lowercase")]
-#[sqlx(rename_all = "lowercase")]
+#[sqlx(type_name = "text", rename_all = "lowercase")]
 pub enum Tracking {
     Quantity,
     Level,
@@ -25,7 +25,7 @@ pub enum Tracking {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
 #[serde(rename_all = "lowercase")]
-#[sqlx(rename_all = "lowercase")]
+#[sqlx(type_name = "text", rename_all = "lowercase")]
 pub enum Measure {
     Pcs,
     Mm,
@@ -131,7 +131,7 @@ impl ItemRow {
     }
 }
 
-pub async fn create(pool: &SqlitePool, auth: &Auth, new: NewItem) -> Result<Item, AppError> {
+pub async fn create(pool: &PgPool, auth: &Auth, new: NewItem) -> Result<Item, AppError> {
     auth::require(auth, Scope::CatalogWrite)?;
     check_name(&new.name)?;
     if let Some(category) = &new.category {
@@ -143,8 +143,8 @@ pub async fn create(pool: &SqlitePool, auth: &Auth, new: NewItem) -> Result<Item
 
     let row = sqlx::query_as::<_, ItemRow>(
         "INSERT INTO item (name, description, category, tracking, measure, attributes, min_quantity)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
-         RETURNING id, name, description, category, tracking, measure, attributes,
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7)
+         RETURNING id, name, description, category, tracking, measure, attributes::text AS attributes,
                    min_quantity, archived_at",
     )
     .bind(new.name)
@@ -160,12 +160,12 @@ pub async fn create(pool: &SqlitePool, auth: &Auth, new: NewItem) -> Result<Item
     row.into_item(Vec::new())
 }
 
-pub async fn get(pool: &SqlitePool, auth: &Auth, id: i64) -> Result<Item, AppError> {
+pub async fn get(pool: &PgPool, auth: &Auth, id: i64) -> Result<Item, AppError> {
     auth::require(auth, Scope::Read)?;
     let row = sqlx::query_as::<_, ItemRow>(
-        "SELECT id, name, description, category, tracking, measure, attributes,
+        "SELECT id, name, description, category, tracking, measure, attributes::text AS attributes,
                 min_quantity, archived_at
-         FROM item WHERE id = ?",
+         FROM item WHERE id = $1",
     )
     .bind(id)
     .fetch_optional(pool)
@@ -175,14 +175,14 @@ pub async fn get(pool: &SqlitePool, auth: &Auth, id: i64) -> Result<Item, AppErr
     row.into_item(stock)
 }
 
-pub async fn patch(pool: &SqlitePool, auth: &Auth, id: i64, patch: ItemPatch) -> Result<Item, AppError> {
+pub async fn patch(pool: &PgPool, auth: &Auth, id: i64, patch: ItemPatch) -> Result<Item, AppError> {
     auth::require(auth, Scope::CatalogWrite)?;
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut tx = crate::db::begin_write(pool).await?;
 
     let mut row = sqlx::query_as::<_, ItemRow>(
-        "SELECT id, name, description, category, tracking, measure, attributes,
+        "SELECT id, name, description, category, tracking, measure, attributes::text AS attributes,
                 min_quantity, archived_at
-         FROM item WHERE id = ?",
+         FROM item WHERE id = $1",
     )
     .bind(id)
     .fetch_optional(&mut *tx)
@@ -216,14 +216,14 @@ pub async fn patch(pool: &SqlitePool, auth: &Auth, id: i64, patch: ItemPatch) ->
 
     let row = sqlx::query_as::<_, ItemRow>(
         "UPDATE item SET
-             name = ?, description = ?, category = ?, attributes = ?, min_quantity = ?,
-             archived_at = CASE ?
-                 WHEN 1 THEN COALESCE(archived_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+             name = $1, description = $2, category = $3, attributes = $4::jsonb, min_quantity = $5,
+             archived_at = CASE $6
+                 WHEN 1 THEN COALESCE(archived_at, utc_now())
                  WHEN 0 THEN NULL
                  ELSE archived_at
              END
-         WHERE id = ?
-         RETURNING id, name, description, category, tracking, measure, attributes,
+         WHERE id = $7
+         RETURNING id, name, description, category, tracking, measure, attributes::text AS attributes,
                    min_quantity, archived_at",
     )
     .bind(row.name)
@@ -245,13 +245,13 @@ pub async fn patch(pool: &SqlitePool, auth: &Auth, id: i64, patch: ItemPatch) ->
 /// Category and archived are filtered in SQL; words and attribute filters in Rust.
 /// A hobby lab has hundreds to a few thousand items, so scanning them is instant
 /// and keeps the value matching in one place (`values`).
-pub async fn search(pool: &SqlitePool, auth: &Auth, search: ItemSearch) -> Result<Vec<Item>, AppError> {
+pub async fn search(pool: &PgPool, auth: &Auth, search: ItemSearch) -> Result<Vec<Item>, AppError> {
     auth::require(auth, Scope::Read)?;
     let rows = sqlx::query_as::<_, ItemRow>(
-        "SELECT id, name, description, category, tracking, measure, attributes,
+        "SELECT id, name, description, category, tracking, measure, attributes::text AS attributes,
                 min_quantity, archived_at
          FROM item
-         WHERE (?1 IS NULL OR category = ?1) AND (?2 OR archived_at IS NULL)
+         WHERE ($1 IS NULL OR category = $1) AND ($2 OR archived_at IS NULL)
          ORDER BY name",
     )
     .bind(search.category.as_deref().map(str::to_lowercase))
@@ -338,13 +338,13 @@ fn term_matches(row: &ItemRow, attributes: &Map<String, Value>, term: &Term) -> 
 
 /// Stock lines with quantity above zero, grouped by item. One item, or all.
 async fn load_stock(
-    pool: &SqlitePool,
+    pool: &PgPool,
     item_id: Option<i64>,
 ) -> Result<HashMap<i64, Vec<StockLine>>, AppError> {
     let lines = sqlx::query_as::<_, StockLine>(
         "SELECT s.item_id, s.location_id, l.code, l.name, l.kind, s.quantity
          FROM stock s JOIN location l ON l.id = s.location_id
-         WHERE s.quantity > 0 AND (?1 IS NULL OR s.item_id = ?1)
+         WHERE s.quantity > 0 AND ($1 IS NULL OR s.item_id = $1)
          ORDER BY l.code",
     )
     .bind(item_id)

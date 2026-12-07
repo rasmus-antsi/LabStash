@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use sqlx::{FromRow, SqlitePool};
+use sqlx::{FromRow, PgPool};
 
 use super::{double_option, items::Measure};
 use crate::{
@@ -9,7 +9,7 @@ use crate::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
 #[serde(rename_all = "lowercase")]
-#[sqlx(rename_all = "lowercase")]
+#[sqlx(type_name = "text", rename_all = "lowercase")]
 pub enum LocationKind {
     Storage,
     Project,
@@ -47,7 +47,7 @@ pub struct LocationPatch {
     pub description: Option<Option<String>>,
 }
 
-pub async fn list(pool: &SqlitePool, auth: &Auth) -> Result<Vec<Location>, AppError> {
+pub async fn list(pool: &PgPool, auth: &Auth) -> Result<Vec<Location>, AppError> {
     auth::require(auth, Scope::Read)?;
     let locations = sqlx::query_as::<_, Location>(
         "SELECT id, parent_id, code, kind, name, description FROM location ORDER BY code",
@@ -58,11 +58,11 @@ pub async fn list(pool: &SqlitePool, auth: &Auth) -> Result<Vec<Location>, AppEr
 }
 
 /// An unknown `parent_id` fails the foreign key (422); a taken `code` fails UNIQUE (409).
-pub async fn create(pool: &SqlitePool, auth: &Auth, new: NewLocation) -> Result<Location, AppError> {
+pub async fn create(pool: &PgPool, auth: &Auth, new: NewLocation) -> Result<Location, AppError> {
     auth::require(auth, Scope::CatalogWrite)?;
     let location = sqlx::query_as::<_, Location>(
         "INSERT INTO location (parent_id, code, kind, name, description)
-         VALUES (?, ?, ?, ?, ?)
+         VALUES ($1, $2, $3, $4, $5)
          RETURNING id, parent_id, code, kind, name, description",
     )
     .bind(new.parent_id)
@@ -77,16 +77,16 @@ pub async fn create(pool: &SqlitePool, auth: &Auth, new: NewLocation) -> Result<
 
 /// Read, apply the patch in Rust, write back, all in one write transaction.
 pub async fn patch(
-    pool: &SqlitePool,
+    pool: &PgPool,
     auth: &Auth,
     id: i64,
     patch: LocationPatch,
 ) -> Result<Location, AppError> {
     auth::require(auth, Scope::CatalogWrite)?;
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut tx = crate::db::begin_write(pool).await?;
 
     let mut location = sqlx::query_as::<_, Location>(
-        "SELECT id, parent_id, code, kind, name, description FROM location WHERE id = ?",
+        "SELECT id, parent_id, code, kind, name, description FROM location WHERE id = $1",
     )
     .bind(id)
     .fetch_optional(&mut *tx)
@@ -99,12 +99,12 @@ pub async fn patch(
             // (including "my own parent", where the walk starts on it).
             let would_loop: bool = sqlx::query_scalar(
                 "WITH RECURSIVE ancestor(id) AS (
-                     SELECT ?
+                     SELECT $1::bigint
                      UNION
                      SELECT l.parent_id FROM location l JOIN ancestor a ON l.id = a.id
                      WHERE l.parent_id IS NOT NULL
                  )
-                 SELECT EXISTS (SELECT 1 FROM ancestor WHERE id = ?)",
+                 SELECT EXISTS (SELECT 1 FROM ancestor WHERE id = $2)",
             )
             .bind(new_parent)
             .bind(id)
@@ -132,8 +132,8 @@ pub async fn patch(
     }
 
     let location = sqlx::query_as::<_, Location>(
-        "UPDATE location SET parent_id = ?, code = ?, kind = ?, name = ?, description = ?
-         WHERE id = ?
+        "UPDATE location SET parent_id = $1, code = $2, kind = $3, name = $4, description = $5
+         WHERE id = $6
          RETURNING id, parent_id, code, kind, name, description",
     )
     .bind(location.parent_id)
@@ -179,10 +179,10 @@ pub struct Content {
     pub quantity: i64,
 }
 
-pub async fn get(pool: &SqlitePool, auth: &Auth, id: i64) -> Result<LocationDetail, AppError> {
+pub async fn get(pool: &PgPool, auth: &Auth, id: i64) -> Result<LocationDetail, AppError> {
     auth::require(auth, Scope::Read)?;
     let location = sqlx::query_as::<_, Location>(
-        "SELECT id, parent_id, code, kind, name, description FROM location WHERE id = ?",
+        "SELECT id, parent_id, code, kind, name, description FROM location WHERE id = $1",
     )
     .bind(id)
     .fetch_optional(pool)
@@ -192,10 +192,10 @@ pub async fn get(pool: &SqlitePool, auth: &Auth, id: i64) -> Result<LocationDeta
 }
 
 /// Same as `get`, by code (`P1-001`). Codes are what people say and what's on labels.
-pub async fn get_by_code(pool: &SqlitePool, auth: &Auth, code: &str) -> Result<LocationDetail, AppError> {
+pub async fn get_by_code(pool: &PgPool, auth: &Auth, code: &str) -> Result<LocationDetail, AppError> {
     auth::require(auth, Scope::Read)?;
     let location = sqlx::query_as::<_, Location>(
-        "SELECT id, parent_id, code, kind, name, description FROM location WHERE code = ?",
+        "SELECT id, parent_id, code, kind, name, description FROM location WHERE code = $1",
     )
     .bind(code)
     .fetch_optional(pool)
@@ -204,9 +204,9 @@ pub async fn get_by_code(pool: &SqlitePool, auth: &Auth, code: &str) -> Result<L
     detail(pool, location).await
 }
 
-async fn detail(pool: &SqlitePool, location: Location) -> Result<LocationDetail, AppError> {
+async fn detail(pool: &PgPool, location: Location) -> Result<LocationDetail, AppError> {
     let children = sqlx::query_as::<_, ChildLocation>(
-        "SELECT id, code, name, kind FROM location WHERE parent_id = ? ORDER BY code",
+        "SELECT id, code, name, kind FROM location WHERE parent_id = $1 ORDER BY code",
     )
     .bind(location.id)
     .fetch_all(pool)
@@ -215,7 +215,7 @@ async fn detail(pool: &SqlitePool, location: Location) -> Result<LocationDetail,
     // Walk down the tree from this location, then collect stock in all of it.
     let contents = sqlx::query_as::<_, Content>(
         "WITH RECURSIVE tree(id) AS (
-             SELECT ?
+             SELECT $1::bigint
              UNION
              SELECT l.id FROM location l JOIN tree t ON l.parent_id = t.id
          )
@@ -225,7 +225,7 @@ async fn detail(pool: &SqlitePool, location: Location) -> Result<LocationDetail,
          JOIN location l ON l.id = s.location_id
          JOIN item i ON i.id = s.item_id
          WHERE s.quantity > 0
-         ORDER BY l.code, i.name COLLATE NOCASE",
+         ORDER BY l.code, lower(i.name)",
     )
     .bind(location.id)
     .fetch_all(pool)

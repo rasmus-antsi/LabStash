@@ -1,6 +1,6 @@
 # Labstash plan
 
-One binary, one SQLite file, a REST API for front ends and MCP for AI assistants.
+One binary and a Postgres database, a REST API for front ends and MCP for AI assistants.
 Version 1 is done when I can ask Claude on my phone where the 10k resistors are
 and how many I have.
 
@@ -17,7 +17,9 @@ and how many I have.
 - Values, names and attributes follow docs/CONVENTIONS.md (SI, engineering notation).
   Writes with a non-standard value are 422 with a suggested fix; searches accept loose
   input (`4k7`, `0.1u`, `10K`) and convert it before matching.
-- Not in v1: bills of materials, suppliers, purchasing, OAuth, Postgres, barcodes, uploads.
+- Not in v1: bills of materials, suppliers, purchasing, OAuth, barcodes, uploads.
+- Postgres (switched from SQLite before the first deploy): managed backups on Railway,
+  reachable over the private network, no single-instance volume limit.
 
 ## Tracking modes (per item)
 - `quantity`: integers in pcs, mm, g or ml.
@@ -44,11 +46,12 @@ something is an ordinary move and "free" stock means `kind` = storage.
 | unit_change | id, operation_id, unit_id, from_location_id, to_location_id, from_remaining, to_remaining, from_status, to_status | one row per changed unit; from/to columns nullable |
 
 Schema conventions:
-- All tables are `STRICT`. The whole M1 schema goes in one migration file.
-- Timestamps are TEXT in UTC ISO-8601 (`2026-12-07T14:03:00.000Z`), defaulted in SQL with
-  `strftime('%Y-%m-%dT%H:%M:%fZ','now')`. Readable in the sqlite3 shell, and comparisons
-  like `expires_at > now` work as plain string comparisons.
-- `api_key.scopes` is a JSON array, e.g. `["read","stock:write"]`.
+- Ids are BIGINT identity columns. Enums are TEXT with CHECK constraints.
+- Timestamps are TEXT in UTC ISO-8601 (`2026-12-07T14:03:00.000Z`), made by the SQL
+  function `utc_now()` (migration 0001). The API shows them as stored, and comparisons
+  like `expires_at > utc_now()` work as plain string comparisons.
+- `api_key.scopes` is a JSONB array, e.g. `["read","stock:write"]`; `item.attributes` is a
+  JSONB object. Rust reads both as text (`::text`) and writes text cast to `::jsonb`.
 - `level` items keep stock.quantity in 0..2. Enforced in `domain/stock.rs`, not in SQL,
   because a CHECK on `stock` can't see `item.tracking`.
 
@@ -144,9 +147,13 @@ Permission checks and stock rules live below both REST and MCP.
   Done when: I can rebuild my inventory on an empty server from the README and an export.
 
 ## Gotchas (checked against a working prototype)
-- Never edit a migration that has run. In early development delete labstash.db* instead.
-- Stock writes start with `pool.begin_with("BEGIN IMMEDIATE")`, so two requests can't
-  spend the same part.
+- Never edit a migration that has run. In early development, drop and recreate the
+  database instead.
+- Read-check-write transactions start with `db::begin_write(pool)`, which takes an
+  app-wide Postgres advisory lock, so two requests can't spend the same part.
+- Tests need Postgres: each test gets its own schema in TEST_DATABASE_URL
+  (default postgres://postgres:postgres@localhost:55432/postgres; port 55432 so it
+  never lands in another project's database).
 - A foreign key error becomes 500 unless handled.
 - rmcp accepts only local Host headers by default. Add the public hostname with
   `StreamableHttpServerConfig::default().with_allowed_hosts([...])`, or production gets 403.
@@ -156,7 +163,8 @@ Permission checks and stock rules live below both REST and MCP.
 - CORS (tower-http) goes on the REST routes only, allowing WEB_ORIGIN.
 
 ## Railway
-Volume mounted at /data (no replicas with a volume; turn on backups).
-DATABASE_URL=sqlite:///data/labstash.db, PUBLIC_HOST (no https://), BOOTSTRAP_TOKEN
+A Postgres service in the same project. DATABASE_URL=${{Postgres.DATABASE_URL}}, which
+points at postgres.railway.internal (private network, never public). PUBLIC_HOST
+(no https://), BOOTSTRAP_TOKEN
 (remove after setup), PORT (read from env), WEB_ORIGIN (from M7).
 Claude connector: https://<host>/mcp with the API key as a Bearer token.

@@ -9,7 +9,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sqlx::{FromRow, SqlitePool};
+use sqlx::{FromRow, PgPool};
 
 use crate::error::AppError;
 
@@ -31,7 +31,7 @@ impl Scope {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
 #[serde(rename_all = "lowercase")]
-#[sqlx(rename_all = "lowercase")]
+#[sqlx(type_name = "text", rename_all = "lowercase")]
 pub enum Role {
     Owner,
     Editor,
@@ -98,13 +98,13 @@ struct KeyRow {
 }
 
 /// Looks up a live key: not revoked, not expired, owner not disabled.
-pub async fn authenticate(pool: &SqlitePool, key: &str) -> Result<Auth, AppError> {
+pub async fn authenticate(pool: &PgPool, key: &str) -> Result<Auth, AppError> {
     let row = sqlx::query_as::<_, KeyRow>(
-        "SELECT a.id AS actor_id, a.role, k.scopes
+        "SELECT a.id AS actor_id, a.role, k.scopes::text AS scopes
          FROM api_key k JOIN actor a ON a.id = k.actor_id
-         WHERE k.key_hash = ?
+         WHERE k.key_hash = $1
            AND k.revoked_at IS NULL
-           AND (k.expires_at IS NULL OR k.expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+           AND (k.expires_at IS NULL OR k.expires_at > utc_now())
            AND a.disabled_at IS NULL",
     )
     .bind(hash_key(key))
@@ -122,7 +122,7 @@ pub async fn authenticate(pool: &SqlitePool, key: &str) -> Result<Auth, AppError
 /// Lets handlers take `auth: Auth` as an argument. Missing or bad key -> 401.
 impl<S> FromRequestParts<S> for Auth
 where
-    SqlitePool: FromRef<S>,
+    PgPool: FromRef<S>,
     S: Send + Sync,
 {
     type Rejection = AppError;
@@ -134,7 +134,7 @@ where
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.strip_prefix("Bearer "))
             .ok_or(AppError::Unauthorized)?;
-        authenticate(&SqlitePool::from_ref(state), key.trim()).await
+        authenticate(&PgPool::from_ref(state), key.trim()).await
     }
 }
 

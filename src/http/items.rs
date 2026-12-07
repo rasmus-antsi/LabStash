@@ -4,7 +4,7 @@ use axum::{
     http::StatusCode,
     routing::get,
 };
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 use crate::{
     AppState,
@@ -21,7 +21,7 @@ pub fn routes() -> Router<AppState> {
 
 /// `?q=10k resistor&category=resistor&attr.package=0805&include_archived=true`
 async fn search(
-    State(pool): State<SqlitePool>,
+    State(pool): State<PgPool>,
     auth: Auth,
     Query(params): Query<Vec<(String, String)>>,
 ) -> Result<Json<Vec<Item>>, AppError> {
@@ -45,7 +45,7 @@ async fn search(
 }
 
 async fn create(
-    State(pool): State<SqlitePool>,
+    State(pool): State<PgPool>,
     auth: Auth,
     Json(new): Json<NewItem>,
 ) -> Result<(StatusCode, Json<Item>), AppError> {
@@ -53,7 +53,7 @@ async fn create(
 }
 
 async fn get_one(
-    State(pool): State<SqlitePool>,
+    State(pool): State<PgPool>,
     auth: Auth,
     Path(id): Path<i64>,
 ) -> Result<Json<Item>, AppError> {
@@ -61,7 +61,7 @@ async fn get_one(
 }
 
 async fn update(
-    State(pool): State<SqlitePool>,
+    State(pool): State<PgPool>,
     auth: Auth,
     Path(id): Path<i64>,
     Json(patch): Json<ItemPatch>,

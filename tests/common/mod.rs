@@ -10,6 +10,7 @@ use axum::{
     http::{Request, StatusCode},
 };
 use serde_json::{Value, json};
+use sqlx::{AssertSqlSafe, Connection, PgConnection};
 use tower::ServiceExt;
 
 pub const BOOTSTRAP: &str = "test-bootstrap-token";
@@ -25,21 +26,52 @@ pub async fn test_app() -> Router {
     .await
 }
 
-/// A fresh app backed by its own temporary SQLite file, with migrations run.
+/// The Postgres server tests use. Each test gets its own schema in it.
+pub fn database_url() -> String {
+    std::env::var("TEST_DATABASE_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:55432/postgres".to_string())
+}
+
+/// A fresh app in its own Postgres schema, with migrations run.
 pub async fn test_app_with(config: labstash::Config) -> Router {
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
-    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!(
-        "labstash-test-{}-{}.db",
-        std::process::id(),
-        n
-    ));
-    for suffix in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
-    }
-    let pool = labstash::connect(&format!("sqlite://{}", path.display()))
+    static CLEANED: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
+    let pid = std::process::id();
+    let schema = format!("labstash_test_{pid}_{}", COUNTER.fetch_add(1, Ordering::Relaxed));
+    let base = database_url();
+
+    let mut admin = PgConnection::connect(&base)
         .await
-        .expect("connect to test database");
+        .unwrap_or_else(|e| panic!("can't reach the test database at {base}: {e}"));
+    // Once per test binary: drop schemas left by earlier runs. Test binaries
+    // run one after another, so none of these belong to a running test.
+    CLEANED
+        .get_or_init(|| async {
+            let old: Vec<String> = sqlx::query_scalar(
+                "SELECT nspname::text FROM pg_namespace WHERE nspname LIKE 'labstash\\_test\\_%' AND nspname NOT LIKE $1",
+            )
+            .bind(format!("labstash\\_test\\_{pid}\\_%"))
+            .fetch_all(&mut admin)
+            .await
+            .expect("list old test schemas");
+            for name in old {
+                sqlx::raw_sql(AssertSqlSafe(format!("DROP SCHEMA \"{name}\" CASCADE")))
+                    .execute(&mut admin)
+                    .await
+                    .expect("drop old test schema");
+            }
+        })
+        .await;
+    sqlx::raw_sql(AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+        .execute(&mut admin)
+        .await
+        .expect("create test schema");
+    admin.close().await.ok();
+
+    let separator = if base.contains('?') { '&' } else { '?' };
+    let pool = labstash::connect(&format!("{base}{separator}options[search_path]={schema}"))
+        .await
+        .expect("connect to test schema");
     labstash::app(pool, config)
 }
 

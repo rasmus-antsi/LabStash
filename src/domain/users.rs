@@ -7,7 +7,7 @@ use argon2::{
     password_hash::{PasswordHasher, PasswordVerifier},
 };
 use serde::{Deserialize, Serialize};
-use sqlx::{FromRow, SqlitePool};
+use sqlx::{FromRow, PgPool};
 
 use super::keys::{self, CreatedKey};
 use crate::{
@@ -15,7 +15,7 @@ use crate::{
     error::AppError,
 };
 
-const LOGIN_KEY_LIFETIME: &str = "+30 days";
+const LOGIN_KEY_LIFETIME: &str = "30 days";
 const MIN_PASSWORD_LEN: usize = 8;
 
 /// Hash of a password nobody knows, made on first use. Login checks against it
@@ -29,7 +29,7 @@ static DUMMY_HASH: LazyLock<String> = LazyLock::new(|| {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
 #[serde(rename_all = "lowercase")]
-#[sqlx(rename_all = "lowercase")]
+#[sqlx(type_name = "text", rename_all = "lowercase")]
 pub enum ActorKind {
     User,
     Agent,
@@ -89,7 +89,7 @@ pub struct LoginResponse {
     pub expires_at: Option<String>,
 }
 
-pub async fn list(pool: &SqlitePool, auth: &Auth) -> Result<Vec<Actor>, AppError> {
+pub async fn list(pool: &PgPool, auth: &Auth) -> Result<Vec<Actor>, AppError> {
     auth::require(auth, Scope::Admin)?;
     let actors = sqlx::query_as::<_, Actor>(
         "SELECT id, kind, name, email, role, disabled_at FROM actor ORDER BY id",
@@ -99,7 +99,7 @@ pub async fn list(pool: &SqlitePool, auth: &Auth) -> Result<Vec<Actor>, AppError
     Ok(actors)
 }
 
-pub async fn create(pool: &SqlitePool, auth: &Auth, new: NewActor) -> Result<Actor, AppError> {
+pub async fn create(pool: &PgPool, auth: &Auth, new: NewActor) -> Result<Actor, AppError> {
     auth::require(auth, Scope::Admin)?;
     let password_hash = match (new.kind, &new.email, new.password) {
         (ActorKind::User, Some(_), Some(password)) => Some(hash_password(password).await?),
@@ -114,7 +114,7 @@ pub async fn create(pool: &SqlitePool, auth: &Auth, new: NewActor) -> Result<Act
         }
     };
     let actor = sqlx::query_as::<_, Actor>(
-        "INSERT INTO actor (kind, name, email, password_hash, role) VALUES (?, ?, ?, ?, ?)
+        "INSERT INTO actor (kind, name, email, password_hash, role) VALUES ($1, $2, $3, $4, $5)
          RETURNING id, kind, name, email, role, disabled_at",
     )
     .bind(new.kind)
@@ -130,17 +130,17 @@ pub async fn create(pool: &SqlitePool, auth: &Auth, new: NewActor) -> Result<Act
 /// Change name or role, or disable/re-enable. Disabling cuts off all the actor's keys
 /// at once, because every request checks `disabled_at`.
 pub async fn patch(
-    pool: &SqlitePool,
+    pool: &PgPool,
     auth: &Auth,
     id: i64,
     patch: ActorPatch,
 ) -> Result<Actor, AppError> {
     auth::require(auth, Scope::Admin)?;
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut tx = crate::db::begin_write(pool).await?;
 
     // Refuse anything that would leave no active owner: nobody could manage users again.
     let (role, disabled_at): (Role, Option<String>) =
-        sqlx::query_as("SELECT role, disabled_at FROM actor WHERE id = ?")
+        sqlx::query_as("SELECT role, disabled_at FROM actor WHERE id = $1")
             .bind(id)
             .fetch_optional(&mut *tx)
             .await?
@@ -150,7 +150,7 @@ pub async fn patch(
         patch.role.is_some_and(|r| r != Role::Owner) || patch.disabled == Some(true);
     if is_active_owner && stops_being_one {
         let other_owners: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM actor WHERE role = 'owner' AND disabled_at IS NULL AND id <> ?",
+            "SELECT COUNT(*) FROM actor WHERE role = 'owner' AND disabled_at IS NULL AND id <> $1",
         )
         .bind(id)
         .fetch_one(&mut *tx)
@@ -163,14 +163,14 @@ pub async fn patch(
     let disabled = patch.disabled.map(|d| if d { 1 } else { 0 });
     let actor = sqlx::query_as::<_, Actor>(
         "UPDATE actor SET
-             name = COALESCE(?, name),
-             role = COALESCE(?, role),
-             disabled_at = CASE ?
-                 WHEN 1 THEN COALESCE(disabled_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+             name = COALESCE($1, name),
+             role = COALESCE($2, role),
+             disabled_at = CASE $3
+                 WHEN 1 THEN COALESCE(disabled_at, utc_now())
                  WHEN 0 THEN NULL
                  ELSE disabled_at
              END
-         WHERE id = ?
+         WHERE id = $4
          RETURNING id, kind, name, email, role, disabled_at",
     )
     .bind(patch.name)
@@ -185,7 +185,7 @@ pub async fn patch(
 
 /// Creates the first owner. Wrong or unset token is 401; once anyone exists, 409.
 pub async fn setup(
-    pool: &SqlitePool,
+    pool: &PgPool,
     bootstrap_token: Option<&str>,
     req: SetupRequest,
 ) -> Result<SetupResponse, AppError> {
@@ -197,7 +197,7 @@ pub async fn setup(
     let password_hash = hash_password(req.password).await?;
 
     // IMMEDIATE takes the write lock now, so two setups can't both see "no users".
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut tx = crate::db::begin_write(pool).await?;
     let existing: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM actor")
         .fetch_one(&mut *tx)
         .await?;
@@ -206,7 +206,7 @@ pub async fn setup(
     }
     let actor = sqlx::query_as::<_, Actor>(
         "INSERT INTO actor (kind, name, email, password_hash, role)
-         VALUES ('user', ?, ?, ?, 'owner')
+         VALUES ('user', $1, $2, $3, 'owner')
          RETURNING id, kind, name, email, role, disabled_at",
     )
     .bind(req.name)
@@ -228,9 +228,9 @@ struct LoginRow {
 
 /// Email + password -> a key that expires in 30 days. Every failure is the same 401,
 /// so the response doesn't reveal which emails exist.
-pub async fn login(pool: &SqlitePool, req: LoginRequest) -> Result<LoginResponse, AppError> {
+pub async fn login(pool: &PgPool, req: LoginRequest) -> Result<LoginResponse, AppError> {
     let row = sqlx::query_as::<_, LoginRow>(
-        "SELECT id, password_hash, disabled_at FROM actor WHERE kind = 'user' AND email = ?",
+        "SELECT id, password_hash, disabled_at FROM actor WHERE kind = 'user' AND email = $1",
     )
     .bind(&req.email)
     .fetch_optional(pool)
@@ -248,9 +248,9 @@ pub async fn login(pool: &SqlitePool, req: LoginRequest) -> Result<LoginResponse
 
     // All scopes: the role limits what the key can do, and a later role change
     // takes effect without logging in again.
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut tx = crate::db::begin_write(pool).await?;
     let expires_at: String =
-        sqlx::query_scalar("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?)")
+        sqlx::query_scalar("SELECT utc_text(now() + $1::interval)")
             .bind(LOGIN_KEY_LIFETIME)
             .fetch_one(&mut *tx)
             .await?;

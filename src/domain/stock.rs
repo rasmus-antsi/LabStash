@@ -2,7 +2,7 @@
 //! Nothing is edited in place; undo is a new operation with opposite lines.
 
 use serde::{Deserialize, Serialize};
-use sqlx::{FromRow, Sqlite, SqlitePool, Transaction};
+use sqlx::{FromRow, PgPool, Postgres, Transaction};
 
 use super::items::Tracking;
 use crate::{
@@ -65,7 +65,7 @@ struct OperationRow {
 
 /// Applies all lines or none. A retry with the same request_id and lines returns
 /// the earlier operation; the same request_id with other lines is 409.
-pub async fn apply(pool: &SqlitePool, auth: &Auth, new: NewOperation) -> Result<Outcome, AppError> {
+pub async fn apply(pool: &PgPool, auth: &Auth, new: NewOperation) -> Result<Outcome, AppError> {
     auth::require(auth, Scope::StockWrite)?;
     check_request_id(&new.request_id)?;
     if new.lines.is_empty() {
@@ -76,7 +76,7 @@ pub async fn apply(pool: &SqlitePool, auth: &Auth, new: NewOperation) -> Result<
     }
 
     // IMMEDIATE takes the write lock first, so two requests can't both spend the same parts.
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut tx = crate::db::begin_write(pool).await?;
     if let Some(earlier) = find_by_request(&mut tx, auth.actor_id, &new.request_id).await? {
         return if earlier.reverses_id.is_none() && earlier.lines == new.lines {
             Ok(Outcome::Replayed(earlier))
@@ -91,11 +91,11 @@ pub async fn apply(pool: &SqlitePool, auth: &Auth, new: NewOperation) -> Result<
 
 /// Reverses operation `id` with a new operation. Each operation can be undone once;
 /// undoing an undo redoes it.
-pub async fn undo(pool: &SqlitePool, auth: &Auth, id: i64, request_id: String) -> Result<Outcome, AppError> {
+pub async fn undo(pool: &PgPool, auth: &Auth, id: i64, request_id: String) -> Result<Outcome, AppError> {
     auth::require(auth, Scope::StockWrite)?;
     check_request_id(&request_id)?;
 
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut tx = crate::db::begin_write(pool).await?;
     if let Some(earlier) = find_by_request(&mut tx, auth.actor_id, &request_id).await? {
         return if earlier.reverses_id == Some(id) {
             Ok(Outcome::Replayed(earlier))
@@ -105,7 +105,7 @@ pub async fn undo(pool: &SqlitePool, auth: &Auth, id: i64, request_id: String) -
     }
 
     let original = load(&mut tx, id).await?.ok_or(AppError::NotFound)?;
-    let already: Option<i64> = sqlx::query_scalar("SELECT id FROM operation WHERE reverses_id = ?")
+    let already: Option<i64> = sqlx::query_scalar("SELECT id FROM operation WHERE reverses_id = $1")
         .bind(id)
         .fetch_optional(&mut *tx)
         .await?;
@@ -120,7 +120,7 @@ pub async fn undo(pool: &SqlitePool, auth: &Auth, id: i64, request_id: String) -
 }
 
 /// Newest first. `before` and `limit` page through the history.
-pub async fn list(pool: &SqlitePool, auth: &Auth, query: OperationQuery) -> Result<Vec<Operation>, AppError> {
+pub async fn list(pool: &PgPool, auth: &Auth, query: OperationQuery) -> Result<Vec<Operation>, AppError> {
     auth::require(auth, Scope::Read)?;
     let limit = query.limit.unwrap_or(DEFAULT_LIMIT);
     if !(1..=MAX_LIMIT).contains(&limit) {
@@ -128,11 +128,11 @@ pub async fn list(pool: &SqlitePool, auth: &Auth, query: OperationQuery) -> Resu
     }
     let rows = sqlx::query_as::<_, OperationRow>(
         "SELECT id, actor_id, request_id, reason, reverses_id, created_at FROM operation o
-         WHERE (?1 IS NULL OR EXISTS (
-                   SELECT 1 FROM movement m WHERE m.operation_id = o.id AND m.item_id = ?1))
-           AND (?2 IS NULL OR o.id < ?2)
+         WHERE ($1 IS NULL OR EXISTS (
+                   SELECT 1 FROM movement m WHERE m.operation_id = o.id AND m.item_id = $1))
+           AND ($2 IS NULL OR o.id < $2)
          ORDER BY o.id DESC
-         LIMIT ?3",
+         LIMIT $3",
     )
     .bind(query.item_id)
     .bind(query.before)
@@ -152,7 +152,7 @@ pub async fn list(pool: &SqlitePool, auth: &Auth, query: OperationQuery) -> Resu
 /// Writes the operation and applies each line, checking items, locations and
 /// amounts. Any error drops the transaction, so nothing is kept.
 async fn record(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     auth: &Auth,
     request_id: &str,
     reason: Option<String>,
@@ -160,7 +160,7 @@ async fn record(
     lines: Vec<Line>,
 ) -> Result<Operation, AppError> {
     let row = sqlx::query_as::<_, OperationRow>(
-        "INSERT INTO operation (actor_id, request_id, reason, reverses_id) VALUES (?, ?, ?, ?)
+        "INSERT INTO operation (actor_id, request_id, reason, reverses_id) VALUES ($1, $2, $3, $4)
          RETURNING id, actor_id, request_id, reason, reverses_id, created_at",
     )
     .bind(auth.actor_id)
@@ -171,7 +171,7 @@ async fn record(
     .await?;
 
     for line in &lines {
-        let tracking: Tracking = sqlx::query_scalar("SELECT tracking FROM item WHERE id = ?")
+        let tracking: Tracking = sqlx::query_scalar("SELECT tracking FROM item WHERE id = $1")
             .bind(line.item_id)
             .fetch_optional(&mut **tx)
             .await?
@@ -182,7 +182,7 @@ async fn record(
                 line.item_id
             )));
         }
-        let code: String = sqlx::query_scalar("SELECT code FROM location WHERE id = ?")
+        let code: String = sqlx::query_scalar("SELECT code FROM location WHERE id = $1")
             .bind(line.location_id)
             .fetch_optional(&mut **tx)
             .await?
@@ -191,7 +191,7 @@ async fn record(
             })?;
 
         let current: i64 =
-            sqlx::query_scalar("SELECT quantity FROM stock WHERE item_id = ? AND location_id = ?")
+            sqlx::query_scalar("SELECT quantity FROM stock WHERE item_id = $1 AND location_id = $2")
                 .bind(line.item_id)
                 .bind(line.location_id)
                 .fetch_optional(&mut **tx)
@@ -207,7 +207,7 @@ async fn record(
 
         // Upsert: insert the row, or update it if (item, location) already exists.
         sqlx::query(
-            "INSERT INTO stock (item_id, location_id, quantity) VALUES (?, ?, ?)
+            "INSERT INTO stock (item_id, location_id, quantity) VALUES ($1, $2, $3)
              ON CONFLICT (item_id, location_id) DO UPDATE SET quantity = excluded.quantity",
         )
         .bind(line.item_id)
@@ -215,7 +215,7 @@ async fn record(
         .bind(after)
         .execute(&mut **tx)
         .await?;
-        sqlx::query("INSERT INTO movement (operation_id, item_id, location_id, delta) VALUES (?, ?, ?, ?)")
+        sqlx::query("INSERT INTO movement (operation_id, item_id, location_id, delta) VALUES ($1, $2, $3, $4)")
             .bind(row.id)
             .bind(line.item_id)
             .bind(line.location_id)
@@ -227,12 +227,12 @@ async fn record(
 }
 
 async fn find_by_request(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     actor_id: i64,
     request_id: &str,
 ) -> Result<Option<Operation>, AppError> {
     let id: Option<i64> =
-        sqlx::query_scalar("SELECT id FROM operation WHERE actor_id = ? AND request_id = ?")
+        sqlx::query_scalar("SELECT id FROM operation WHERE actor_id = $1 AND request_id = $2")
             .bind(actor_id)
             .bind(request_id)
             .fetch_optional(&mut **tx)
@@ -243,9 +243,9 @@ async fn find_by_request(
     }
 }
 
-async fn load(tx: &mut Transaction<'_, Sqlite>, id: i64) -> Result<Option<Operation>, AppError> {
+async fn load(tx: &mut Transaction<'_, Postgres>, id: i64) -> Result<Option<Operation>, AppError> {
     let row = sqlx::query_as::<_, OperationRow>(
-        "SELECT id, actor_id, request_id, reason, reverses_id, created_at FROM operation WHERE id = ?",
+        "SELECT id, actor_id, request_id, reason, reverses_id, created_at FROM operation WHERE id = $1",
     )
     .bind(id)
     .fetch_optional(&mut **tx)
@@ -259,10 +259,10 @@ async fn load(tx: &mut Transaction<'_, Sqlite>, id: i64) -> Result<Option<Operat
     }
 }
 
-/// Works on a transaction or a plain connection: both deref to `SqliteConnection`.
-async fn load_lines(conn: &mut sqlx::SqliteConnection, operation_id: i64) -> Result<Vec<Line>, AppError> {
+/// Works on a transaction or a plain connection: both deref to `PgConnection`.
+async fn load_lines(conn: &mut sqlx::PgConnection, operation_id: i64) -> Result<Vec<Line>, AppError> {
     let lines = sqlx::query_as::<_, Line>(
-        "SELECT item_id, location_id, delta FROM movement WHERE operation_id = ? ORDER BY id",
+        "SELECT item_id, location_id, delta FROM movement WHERE operation_id = $1 ORDER BY id",
     )
     .bind(operation_id)
     .fetch_all(conn)

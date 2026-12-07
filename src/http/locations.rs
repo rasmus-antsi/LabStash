@@ -4,7 +4,7 @@ use axum::{
     http::StatusCode,
     routing::get,
 };
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 use crate::{
     AppState,
@@ -19,12 +19,12 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/locations/{id}", get(get_one).patch(update))
 }
 
-async fn list(State(pool): State<SqlitePool>, auth: Auth) -> Result<Json<Vec<Location>>, AppError> {
+async fn list(State(pool): State<PgPool>, auth: Auth) -> Result<Json<Vec<Location>>, AppError> {
     Ok(Json(locations::list(&pool, &auth).await?))
 }
 
 async fn create(
-    State(pool): State<SqlitePool>,
+    State(pool): State<PgPool>,
     auth: Auth,
     Json(new): Json<NewLocation>,
 ) -> Result<(StatusCode, Json<Location>), AppError> {
@@ -33,7 +33,7 @@ async fn create(
 }
 
 async fn update(
-    State(pool): State<SqlitePool>,
+    State(pool): State<PgPool>,
     auth: Auth,
     Path(id): Path<i64>,
     Json(patch): Json<LocationPatch>,
@@ -42,7 +42,7 @@ async fn update(
 }
 
 async fn get_one(
-    State(pool): State<SqlitePool>,
+    State(pool): State<PgPool>,
     auth: Auth,
     Path(id): Path<i64>,
 ) -> Result<Json<LocationDetail>, AppError> {

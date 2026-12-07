@@ -1,11 +1,12 @@
 mod auth;
+mod db;
 mod domain;
 mod error;
 mod http;
 mod mcp;
 mod values;
 
-use std::{str::FromStr, sync::Arc};
+use std::sync::Arc;
 
 use axum::{
     Router,
@@ -13,17 +14,12 @@ use axum::{
     http::StatusCode,
     routing::get,
 };
-use sqlx::{
-    SqlitePool,
-    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
-};
+use sqlx::{PgPool, postgres::PgPoolOptions};
 
-pub async fn connect(url: &str) -> Result<SqlitePool, Box<dyn std::error::Error>> {
-    let options = SqliteConnectOptions::from_str(url)?
-        .create_if_missing(true)
-        .foreign_keys(true)
-        .journal_mode(SqliteJournalMode::Wal);
-    let pool = SqlitePoolOptions::new().connect_with(options).await?;
+/// Connects to Postgres (`postgres://user:pass@host:5432/db`) and runs migrations.
+/// On Railway the URL points at the private network (`*.railway.internal`).
+pub async fn connect(url: &str) -> Result<PgPool, Box<dyn std::error::Error>> {
+    let pool = PgPoolOptions::new().max_connections(10).connect(url).await?;
     sqlx::migrate!().run(&pool).await?;
     Ok(pool)
 }
@@ -41,18 +37,18 @@ pub struct Config {
 /// Shared by all handlers. Cloned per request, so the config sits behind an Arc.
 #[derive(Clone)]
 pub(crate) struct AppState {
-    pub pool: SqlitePool,
+    pub pool: PgPool,
     pub config: Arc<Config>,
 }
 
-/// Lets handlers (and the Auth extractor) ask for just `State<SqlitePool>`.
-impl FromRef<AppState> for SqlitePool {
+/// Lets handlers (and the Auth extractor) ask for just `State<PgPool>`.
+impl FromRef<AppState> for PgPool {
     fn from_ref(state: &AppState) -> Self {
         state.pool.clone()
     }
 }
 
-pub fn app(pool: SqlitePool, config: Config) -> Router {
+pub fn app(pool: PgPool, config: Config) -> Router {
     let state = AppState { pool, config: Arc::new(config) };
     Router::new()
         .route("/health", get(health))
@@ -65,7 +61,7 @@ pub fn app(pool: SqlitePool, config: Config) -> Router {
         .with_state(state)
 }
 
-async fn health(State(pool): State<SqlitePool>) -> Result<&'static str, StatusCode> {
+async fn health(State(pool): State<PgPool>) -> Result<&'static str, StatusCode> {
     sqlx::query("SELECT 1")
         .execute(&pool)
         .await

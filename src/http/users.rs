@@ -4,7 +4,7 @@ use axum::{
     http::StatusCode,
     routing::{get, patch, post},
 };
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 use crate::{
     AppState,
@@ -33,18 +33,18 @@ async fn setup(
 }
 
 async fn login(
-    State(pool): State<SqlitePool>,
+    State(pool): State<PgPool>,
     Json(req): Json<LoginRequest>,
 ) -> Result<Json<LoginResponse>, AppError> {
     Ok(Json(users::login(&pool, req).await?))
 }
 
-async fn list(State(pool): State<SqlitePool>, auth: Auth) -> Result<Json<Vec<Actor>>, AppError> {
+async fn list(State(pool): State<PgPool>, auth: Auth) -> Result<Json<Vec<Actor>>, AppError> {
     Ok(Json(users::list(&pool, &auth).await?))
 }
 
 async fn create(
-    State(pool): State<SqlitePool>,
+    State(pool): State<PgPool>,
     auth: Auth,
     Json(new): Json<NewActor>,
 ) -> Result<(StatusCode, Json<Actor>), AppError> {
@@ -52,7 +52,7 @@ async fn create(
 }
 
 async fn update(
-    State(pool): State<SqlitePool>,
+    State(pool): State<PgPool>,
     auth: Auth,
     Path(id): Path<i64>,
     Json(patch): Json<ActorPatch>,

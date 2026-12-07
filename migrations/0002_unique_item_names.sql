@@ -2,4 +2,4 @@
 -- active items with the same name are the same thing recorded twice, and a
 -- retried create_item mustn't make a duplicate. Archived items don't count,
 -- so an old name can be reused.
-CREATE UNIQUE INDEX item_name_active ON item (name COLLATE NOCASE) WHERE archived_at IS NULL;
+CREATE UNIQUE INDEX item_name_active ON item (lower(name)) WHERE archived_at IS NULL;
