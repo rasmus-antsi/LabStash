@@ -2,6 +2,7 @@ mod auth;
 mod domain;
 mod error;
 mod http;
+mod values;
 
 use std::{str::FromStr, sync::Arc};
 
@@ -54,6 +55,7 @@ pub fn app(pool: SqlitePool, config: Config) -> Router {
         .merge(http::users::routes())
         .merge(http::keys::routes())
         .merge(http::locations::routes())
+        .merge(http::items::routes())
         .with_state(state)
 }
 

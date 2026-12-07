@@ -14,6 +14,9 @@ and how many I have.
   size, with a minimum: "PLA black 1 kg" = 3, "PLA white 1 kg" = 1. No separate spool or
   refill items. Grams stay possible by tracking a roll as a unit. No automatic print tracking.
 - Printer: Bambu Lab A1 mini with AMS.
+- Values, names and attributes follow docs/CONVENTIONS.md (SI, engineering notation).
+  Writes with a non-standard value are 422 with a suggested fix; searches accept loose
+  input (`4k7`, `0.1u`, `10K`) and convert it before matching.
 - Not in v1: bills of materials, suppliers, purchasing, OAuth, Postgres, barcodes, uploads.
 
 ## Tracking modes (per item)
@@ -116,7 +119,9 @@ Permission checks and stock rules live below both REST and MCP.
   users (create, list, patch role/disabled), Argon2 passwords and login. Locations refuse cycles.
   Done when: tests show 401 revoked key, 401 disabled user, 403 viewer writing.
 - M3 Items and search: create/get/patch/archive; search q, category, attributes; show locations and amounts.
-  Done when: searching 10k finds the item even with no stock.
+  Value parser: validate attribute values on write, convert loose search terms on read.
+  Search q is split into words that must all match; a trailing "s" is dropped.
+  Done when: searching 10k finds the item even with no stock, and 4k7 is refused with "4.7 kΩ" suggested.
 - M4 Stock operations and undo.
   Done when: same request_id changes stock once, taking 99 of 20 is 409, unknown location is 422.
 - M5 MCP and first deploy.
