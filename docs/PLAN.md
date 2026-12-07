@@ -93,7 +93,7 @@ A request needs both the actor's role and the key's scopes to allow it.
 - GET, POST /v1/items; GET, PATCH /v1/items/{id}
 - GET, POST /v1/items/{id}/units
 - GET, POST /v1/operations; POST /v1/operations/{id}/undo
-- GET /v1/shopping-list
+- GET /v1/shopping-list (what's below its minimum or running low)
 - POST /mcp
 
 A move is two lines in one operation:
@@ -106,7 +106,18 @@ MCP tools: list_locations, search_items, get_item, get_location (read); create_i
 create_location (catalog:write); move_stock, undo_operation (stock:write) in M5.
 move_stock takes item_id, quantity, from_location_id and/or to_location_id.
 Tool errors are results with isError and a message saying how to fix the call.
-add_unit (catalog:write), update_unit (stock:write), shopping_list (read) in M6.
+add_unit (catalog:write), update_unit and set_level (stock:write), shopping_list (read) in M6.
+
+M6 decisions:
+- Level changes are operation lines; the result must stay 0..2 (422). MCP set_level
+  takes out/low/plenty and computes the delta.
+- Unit changes are operations too: `unit_changes: [{unit_id, location_id?, status?,
+  remaining?}]` next to `lines`. unit_change stores all three fields before and after,
+  so undo restores them; undo is 409 if the unit changed again since.
+- Items show `free` next to `total`: stock in storage locations only. Unit items: total
+  counts units that aren't retired; free counts ok units in storage or with no location.
+- Shopping list: quantity and unit items with free below min_quantity (need = min - free),
+  level items at 0 or 1. Archived items never appear. Sorted by category, then name.
 
 ## Layout
     src/main.rs     config, router, startup

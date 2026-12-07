@@ -24,7 +24,12 @@ accounts for friends, and everyone sees everything.
   right thing. See [docs/CONVENTIONS.md](docs/CONVENTIONS.md).
 - **Search that shows where and how many,** across names, categories and
   attributes, with category and `attr.<key>` filters.
-- **MCP for AI assistants.** Eight tools over stateless Streamable HTTP, using
+- **Three ways to track.** Counted parts (`quantity`), consumables by rough
+  level (`level`: out, low, plenty), and tools or rolls one by one (`unit`, with
+  optional location, label and amount left). Items show `total` and `free`;
+  parts in projects or on loan aren't free.
+- **A shopping list** from minimum quantities and low levels.
+- **MCP for AI assistants.** Twelve tools over stateless Streamable HTTP, using
   the same permission checks and rules as REST. Errors come back as messages
   the assistant can act on.
 - **Keys and roles.** API keys are shown once and stored hashed. A request
@@ -121,8 +126,9 @@ sign-in (OAuth) off, and add the request header `authorization` with the value
 mobile apps.
 
 **MCP tools:** `list_locations`, `search_items`, `get_item`, `get_location`,
-`create_item`, `create_location`, `move_stock`, `undo_operation`. There are no
-delete, user or key tools.
+`shopping_list`, `create_item`, `create_location`, `add_unit`, `move_stock`,
+`set_level`, `update_unit`, `undo_operation`. There are no delete, user or key
+tools.
 
 ## REST API
 
@@ -138,7 +144,9 @@ All endpoints except `/health`, `/v1/setup` and `/v1/login` need
 | `GET, POST /v1/keys`, `DELETE /v1/keys/{id}` | Create, list and revoke keys |
 | `GET, POST /v1/locations`, `GET, PATCH /v1/locations/{id}` | Locations; `GET` by id includes everything stored in it and below it |
 | `GET, POST /v1/items`, `GET, PATCH /v1/items/{id}` | Items, search with `q`, `category`, `attr.<key>`, `include_archived` |
-| `GET, POST /v1/operations`, `POST /v1/operations/{id}/undo` | Stock changes and history |
+| `GET, POST /v1/items/{id}/units` | Units of a unit item |
+| `GET, POST /v1/operations`, `POST /v1/operations/{id}/undo` | Stock and unit changes, and history |
+| `GET /v1/shopping-list` | What's below its minimum or running low |
 
 A move is one operation with two lines:
 
@@ -187,8 +195,7 @@ docs/             writing conventions
 ## Status
 
 Working and deployed: locations, items, search, stock operations with undo,
-users and keys, and MCP. Next: tools tracked one by one, rough levels for
-consumables, and a shopping list from minimum quantities. Then CORS, an
+units and levels, the shopping list, users and keys, and MCP. Next: CORS, an
 OpenAPI description and a separate React web UI.
 
 ## License

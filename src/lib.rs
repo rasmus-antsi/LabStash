@@ -63,6 +63,7 @@ pub fn app(pool: PgPool, config: Config) -> Router {
         .merge(http::locations::routes())
         .merge(http::items::routes())
         .merge(http::operations::routes())
+        .merge(http::units::routes())
         .merge(mcp::routes(&state))
         .with_state(state)
 }

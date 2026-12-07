@@ -35,7 +35,9 @@ use crate::{
     domain::{
         items::{self, ItemSearch, NewItem},
         locations::{self, NewLocation},
-        stock::{self, Line, NewOperation, Outcome},
+        shopping,
+        stock::{self, Line, NewOperation, Outcome, UnitChangeRequest},
+        units::{self, NewUnit, UnitStatus},
     },
     error::AppError,
 };
@@ -64,7 +66,13 @@ thread, length, material, colour, diameter, weight. SMD packages use imperial \
 codes (0805). Filament is counted in rolls. Search before creating an item; \
 names are unique.
 
-Every move_stock and undo_operation needs a request_id: any new unique string. \
+Items are tracked three ways. quantity: counted (move_stock). level: out, low or \
+plenty (set_level), for consumables. unit: one record per thing (add_unit, \
+update_unit), for tools or rolls tracked by weight. Each item shows total and free: \
+free leaves out parts in projects and loans, and broken units. shopping_list shows \
+what to buy.
+
+Every move_stock, set_level, update_unit and undo_operation needs a request_id: any new unique string. \
 Reuse a request_id only to retry the exact same call; the change then happens once. \
 When a call fails, the error message says how to fix it.";
 
@@ -211,6 +219,64 @@ pub struct MoveArgs {
     pub reason: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum LevelArg {
+    Out,
+    Low,
+    Plenty,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SetLevelArgs {
+    /// New unique string per change; reuse only to retry the same call.
+    pub request_id: String,
+    /// A level item (tracking "level").
+    pub item_id: i64,
+    pub location_id: i64,
+    pub level: LevelArg,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AddUnitArgs {
+    /// A unit item (tracking "unit").
+    pub item_id: i64,
+    /// Optional unique label, e.g. PLA-BK-01. Most tools don't need one.
+    pub label: Option<String>,
+    pub serial: Option<String>,
+    /// Optional; leave out for "I just own it".
+    pub location_id: Option<i64>,
+    /// How much is left, in the item's measure (e.g. g of filament).
+    pub remaining: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum StatusArg {
+    Ok,
+    Broken,
+    Retired,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct UpdateUnitArgs {
+    /// New unique string per change; reuse only to retry the same call.
+    pub request_id: String,
+    pub unit_id: i64,
+    /// Move the unit here.
+    pub location_id: Option<i64>,
+    /// True: the unit is no longer in a specific place (still owned).
+    pub remove_location: Option<bool>,
+    pub status: Option<StatusArg>,
+    /// New amount left, e.g. grams of filament after a print.
+    pub remaining: Option<i64>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct NoArgs {}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct UndoArgs {
     /// New unique string; reuse only to retry.
@@ -344,6 +410,7 @@ impl Labstash {
             request_id: args.request_id,
             reason: args.reason,
             lines,
+            unit_changes: Vec::new(),
         };
         reply(stock::apply(&self.pool, &auth, new).await.map(operation))
     }
@@ -359,6 +426,111 @@ impl Labstash {
         let auth = caller(&parts)?;
         let result = stock::undo(&self.pool, &auth, args.operation_id, args.request_id).await;
         reply(result.map(operation))
+    }
+
+    #[tool(
+        description = "Set the level of a level item (consumables like alcohol or flux) at a location: out, low or plenty. Records an operation that can be undone."
+    )]
+    async fn set_level(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<SetLevelArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = caller(&parts)?;
+        let target = match args.level {
+            LevelArg::Out => 0,
+            LevelArg::Low => 1,
+            LevelArg::Plenty => 2,
+        };
+        let current = match stock::level_at(&self.pool, &auth, args.item_id, args.location_id).await
+        {
+            Ok(level) => level,
+            Err(e) => return reply::<()>(Err(e)),
+        };
+        if current == target {
+            return reply::<()>(Err(AppError::Unprocessable(
+                format!("the level is already {:?}; nothing to change", args.level).to_lowercase(),
+            )));
+        }
+        let new = NewOperation {
+            request_id: args.request_id,
+            reason: args.reason,
+            lines: vec![Line {
+                item_id: args.item_id,
+                location_id: args.location_id,
+                delta: target - current,
+            }],
+            unit_changes: Vec::new(),
+        };
+        reply(stock::apply(&self.pool, &auth, new).await.map(operation))
+    }
+
+    #[tool(
+        description = "Add one physical unit of a unit item: a tool, or a filament roll tracked by weight. Location and label are optional."
+    )]
+    async fn add_unit(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<AddUnitArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = caller(&parts)?;
+        let new = NewUnit {
+            label: args.label,
+            serial: args.serial,
+            location_id: args.location_id,
+            remaining: args.remaining,
+        };
+        reply(units::create(&self.pool, &auth, args.item_id, new).await)
+    }
+
+    #[tool(
+        description = "Change one unit: move it, mark it broken or retired, or set how much is left (e.g. grams of filament after a print). Records an operation that can be undone."
+    )]
+    async fn update_unit(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<UpdateUnitArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = caller(&parts)?;
+        let location_id = match (args.location_id, args.remove_location.unwrap_or(false)) {
+            (Some(_), true) => {
+                return reply::<()>(Err(AppError::Unprocessable(
+                    "give location_id or remove_location, not both".into(),
+                )));
+            }
+            (Some(id), false) => Some(Some(id)),
+            (None, true) => Some(None),
+            (None, false) => None,
+        };
+        let status = args.status.map(|s| match s {
+            StatusArg::Ok => UnitStatus::Ok,
+            StatusArg::Broken => UnitStatus::Broken,
+            StatusArg::Retired => UnitStatus::Retired,
+        });
+        let new = NewOperation {
+            request_id: args.request_id,
+            reason: args.reason,
+            lines: Vec::new(),
+            unit_changes: vec![UnitChangeRequest {
+                unit_id: args.unit_id,
+                location_id,
+                status,
+                remaining: args.remaining.map(Some),
+            }],
+        };
+        reply(stock::apply(&self.pool, &auth, new).await.map(operation))
+    }
+
+    #[tool(
+        description = "What to buy: items below their minimum (counting only free stock, not parts in projects) and consumables that are low or out, with how many are needed."
+    )]
+    async fn shopping_list(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(_): Parameters<NoArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = caller(&parts)?;
+        reply(shopping::list(&self.pool, &auth).await)
     }
 }
 

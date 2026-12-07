@@ -7,7 +7,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sqlx::{FromRow, PgPool};
 
-use super::{double_option, locations::LocationKind};
+use super::{
+    double_option,
+    locations::LocationKind,
+    units::{self, Unit},
+};
 use crate::{
     auth::{self, Auth, Scope},
     error::AppError,
@@ -44,10 +48,16 @@ pub struct Item {
     pub attributes: Map<String, Value>,
     pub min_quantity: Option<i64>,
     pub archived_at: Option<String>,
-    /// Sum over all locations, projects and loans included.
+    /// Quantity and level items: sum over all locations, projects and loans included.
+    /// Unit items: units that aren't retired.
     pub total: i64,
+    /// What's available: stock in storage locations only (not projects or loans).
+    /// Unit items: working units in storage or nowhere in particular.
+    pub free: i64,
     /// Where it is, only locations with a quantity above zero.
     pub stock: Vec<StockLine>,
+    /// Unit items: each unit. Empty for other items.
+    pub units: Vec<Unit>,
 }
 
 #[derive(Debug, Serialize, FromRow)]
@@ -112,9 +122,24 @@ struct ItemRow {
 }
 
 impl ItemRow {
-    fn into_item(self, stock: Vec<StockLine>) -> Result<Item, AppError> {
+    fn into_item(self, stock: Vec<StockLine>, units: Vec<Unit>) -> Result<Item, AppError> {
         let attributes = serde_json::from_str(&self.attributes)
             .map_err(|e| AppError::Internal(format!("item {} attributes: {e}", self.id)))?;
+        let (total, free) = if self.tracking == Tracking::Unit {
+            (
+                units.iter().filter(|u| u.counts()).count() as i64,
+                units.iter().filter(|u| u.is_free()).count() as i64,
+            )
+        } else {
+            (
+                stock.iter().map(|s| s.quantity).sum(),
+                stock
+                    .iter()
+                    .filter(|s| s.kind == LocationKind::Storage)
+                    .map(|s| s.quantity)
+                    .sum(),
+            )
+        };
         Ok(Item {
             id: self.id,
             name: self.name,
@@ -125,8 +150,10 @@ impl ItemRow {
             attributes,
             min_quantity: self.min_quantity,
             archived_at: self.archived_at,
-            total: stock.iter().map(|s| s.quantity).sum(),
+            total,
+            free,
             stock,
+            units,
         })
     }
 }
@@ -157,7 +184,7 @@ pub async fn create(pool: &PgPool, auth: &Auth, new: NewItem) -> Result<Item, Ap
     .fetch_one(pool)
     .await
     .map_err(|e| name_taken(e.into(), &name))?;
-    row.into_item(Vec::new())
+    row.into_item(Vec::new(), Vec::new())
 }
 
 pub async fn get(pool: &PgPool, auth: &Auth, id: i64) -> Result<Item, AppError> {
@@ -175,7 +202,11 @@ pub async fn get(pool: &PgPool, auth: &Auth, id: i64) -> Result<Item, AppError> 
         .await?
         .remove(&id)
         .unwrap_or_default();
-    row.into_item(stock)
+    let units = units::load(pool, Some(id))
+        .await?
+        .remove(&id)
+        .unwrap_or_default();
+    row.into_item(stock, units)
 }
 
 pub async fn patch(
@@ -250,7 +281,11 @@ pub async fn patch(
         .await?
         .remove(&id)
         .unwrap_or_default();
-    row.into_item(stock)
+    let units = units::load(pool, Some(id))
+        .await?
+        .remove(&id)
+        .unwrap_or_default();
+    row.into_item(stock, units)
 }
 
 /// Category and archived are filtered in SQL; words and attribute filters in Rust.
@@ -284,6 +319,7 @@ pub async fn search(pool: &PgPool, auth: &Auth, search: ItemSearch) -> Result<Ve
         .collect();
 
     let mut stock = load_stock(pool, None).await?;
+    let mut all_units = units::load(pool, None).await?;
     let mut found = Vec::new();
     for row in rows {
         let attributes: Map<String, Value> = serde_json::from_str(&row.attributes)
@@ -294,7 +330,8 @@ pub async fn search(pool: &PgPool, auth: &Auth, search: ItemSearch) -> Result<Ve
                 .all(|(key, f)| f.matches(attributes.get(key)));
         if all_match {
             let lines = stock.remove(&row.id).unwrap_or_default();
-            found.push(row.into_item(lines)?);
+            let units = all_units.remove(&row.id).unwrap_or_default();
+            found.push(row.into_item(lines, units)?);
         }
     }
     Ok(found)

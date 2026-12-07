@@ -271,6 +271,7 @@ async fn tools_are_the_m5_set_and_nothing_dangerous() {
     assert_eq!(
         names,
         [
+            "add_unit",
             "create_item",
             "create_location",
             "get_item",
@@ -278,7 +279,10 @@ async fn tools_are_the_m5_set_and_nothing_dangerous() {
             "list_locations",
             "move_stock",
             "search_items",
-            "undo_operation"
+            "set_level",
+            "shopping_list",
+            "undo_operation",
+            "update_unit"
         ]
     );
     for tool in message["result"]["tools"].as_array().unwrap() {
@@ -560,4 +564,112 @@ async fn creating_the_same_item_twice_says_it_already_exists() {
     .await;
     assert!(again.is_error);
     assert!(again.text.contains("already"), "{}", again.text);
+}
+
+// ---- M6 tools ----
+
+#[tokio::test]
+async fn set_level_records_an_undoable_operation() {
+    let (app, key, _, bin) = stocked_lab().await;
+    let ipa = call_ok(
+        &app,
+        &key,
+        "create_item",
+        json!({"name": "Isopropyl alcohol", "category": "consumable", "tracking": "level"}),
+    )
+    .await;
+
+    let op = call_ok(
+        &app,
+        &key,
+        "set_level",
+        json!({"request_id": "l1", "item_id": ipa["id"], "location_id": bin, "level": "plenty"}),
+    )
+    .await;
+    assert_eq!(op["lines"][0]["delta"], 2);
+    let op = call_ok(
+        &app,
+        &key,
+        "set_level",
+        json!({"request_id": "l2", "item_id": ipa["id"], "location_id": bin, "level": "low"}),
+    )
+    .await;
+    assert_eq!(op["lines"][0]["delta"], -1);
+    assert_eq!(
+        call_ok(&app, &key, "get_item", json!({"item_id": ipa["id"]})).await["free"],
+        1
+    );
+
+    let same = call(
+        &app,
+        &key,
+        "set_level",
+        json!({"request_id": "l3", "item_id": ipa["id"], "location_id": bin, "level": "low"}),
+    )
+    .await;
+    assert!(same.is_error, "already low: {}", same.text);
+}
+
+#[tokio::test]
+async fn add_and_update_units() {
+    let (app, key, _, bin) = stocked_lab().await;
+    let pla = call_ok(
+        &app,
+        &key,
+        "create_item",
+        json!({"name": "PLA black 1 kg", "category": "filament",
+        "tracking": "unit", "measure": "g"}),
+    )
+    .await;
+    let roll = call_ok(
+        &app,
+        &key,
+        "add_unit",
+        json!({"item_id": pla["id"], "label": "PLA-BK-01", "location_id": bin, "remaining": 1000}),
+    )
+    .await;
+    assert_eq!(roll["remaining"], 1000);
+
+    let op = call_ok(&app, &key, "update_unit",
+        json!({"request_id": "u1", "unit_id": roll["id"], "remaining": 640, "reason": "printed a bracket"})).await;
+    assert_eq!(op["unit_changes"][0]["to_remaining"], 640);
+
+    let op = call_ok(
+        &app,
+        &key,
+        "update_unit",
+        json!({"request_id": "u2", "unit_id": roll["id"], "remove_location": true}),
+    )
+    .await;
+    assert_eq!(op["unit_changes"][0]["to_location_id"], Value::Null);
+
+    let iron = call_ok(
+        &app,
+        &key,
+        "create_item",
+        json!({"name": "Soldering iron Pinecil", "category": "tool", "tracking": "unit"}),
+    )
+    .await;
+    call_ok(&app, &key, "add_unit", json!({"item_id": iron["id"]})).await;
+    let item = call_ok(&app, &key, "get_item", json!({"item_id": iron["id"]})).await;
+    assert_eq!(
+        (item["total"].as_i64(), item["free"].as_i64()),
+        (Some(1), Some(1))
+    );
+}
+
+#[tokio::test]
+async fn shopping_list_tool() {
+    let (app, key, _, _) = stocked_lab().await;
+    call_ok(
+        &app,
+        &key,
+        "create_item",
+        json!({"name": "Capacitor 100 nF 50 V 0805", "category": "capacitor",
+        "tracking": "quantity", "measure": "pcs", "min_quantity": 100}),
+    )
+    .await;
+    let list = call_ok(&app, &key, "shopping_list", json!({})).await;
+    assert_eq!(list[0]["name"], "Capacitor 100 nF 50 V 0805");
+    assert_eq!(list[0]["need"], 100);
 }

@@ -362,18 +362,6 @@ async fn malformed_operations_are_422() {
 }
 
 #[tokio::test]
-async fn only_quantity_items_move_until_m6() {
-    let lab = lab().await;
-    let (status, body) = lab
-        .operate(
-            "x",
-            json!([{"item_id": lab.alcohol, "location_id": lab.bin, "delta": 1}]),
-        )
-        .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-}
-
-#[tokio::test]
 async fn moving_stock_needs_stock_write() {
     let lab = lab().await;
     let line = json!([{"item_id": lab.resistor, "location_id": lab.bin, "delta": 1}]);
