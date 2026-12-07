@@ -21,6 +21,7 @@ Write a value as **number, space, prefix+unit**: `10 kΩ`, `100 nF`, `3.3 V`, `1
 | Ohm is `Ω` | `220 Ω` | `220 ohm`, `220R` | SI |
 | Decimal point, leading zero, no trailing zeros | `0.5 %`, `4.7 kΩ` | `.5 %`, `4.70 kΩ`, `4,7 kΩ` | NIST SP 811 §10.5 |
 | Engineering notation: number from 1 to under 1000, prefixes in steps of 1000 | `100 nF`, `250 mW`, `500 g` | `0.1 µF`, `0.25 W`, `0.5 kg` | house rule (see note) |
+| Lengths never go below mm, as on mechanical drawings | `0.4 mm`, `250 mm`, `1.5 m` | `400 µm`, `1500 mm` | house rule |
 | Units are never pluralised or abbreviated further | `5 m` | `5 ms` (that's milliseconds), `5 mtrs` | SI |
 | Percent and tolerance | `±1 %`, `±5 %` | `1%`, `+/-1%` | SI / NIST |
 | Litre is capital `L` | `250 mL` | `250 ml` | SI allows `l` or `L`; `L` can't be misread as `1` |
@@ -43,7 +44,7 @@ Units the server checks:
 | Charge (batteries) | Ah | `2.5 Ah` (not `2500 mAh`) |
 | Energy | Wh | `10 Wh` |
 | Time | s | `10 ms`, `5 s` |
-| Length | m | `1.75 mm`, `5 m` |
+| Length | m | `0.4 mm`, `1.75 mm`, `5 m` (mm is the smallest) |
 | Mass | g | `500 g`, `1 kg` |
 | Volume | L | `250 mL`, `1 L` |
 | Temperature | °C | `25 °C`, `-40 °C` (no prefixes) |

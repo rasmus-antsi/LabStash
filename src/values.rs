@@ -238,7 +238,8 @@ fn decimal(digits: u128, shift: i32) -> String {
     if frac.is_empty() { int.to_string() } else { format!("{int}.{frac}") }
 }
 
-/// Standard form: number from 1 to under 1000, a space, prefix and unit.
+/// Standard form: number from 1 to under 1000 (lengths: at least mm), a space,
+/// prefix and unit.
 /// With no unit, the result ends in the prefix (`10 k`), for searching.
 fn standard_form(p: &Parsed, r: Reading) -> Option<String> {
     let exp = p.exp10 + r.exp;
@@ -250,7 +251,9 @@ fn standard_form(p: &Parsed, r: Reading) -> Option<String> {
         0
     } else {
         let magnitude = p.digits.to_string().len() as i32 - 1 + exp;
-        magnitude.div_euclid(3) * 3
+        let eng = magnitude.div_euclid(3) * 3;
+        // Lengths never go below mm, as on mechanical drawings: 0.4 mm, not 400 µm.
+        if r.unit.is_some_and(|u| u.symbol == "m") { eng.max(-3) } else { eng }
     };
     if !(-12..=12).contains(&eng) {
         return None;
@@ -446,6 +449,9 @@ mod tests {
             ("capacity", "2.5 Ah"),
             ("energy", "10 Wh"),
             ("diameter", "1.75 mm"),
+            ("diameter", "0.4 mm"),
+            ("thickness", "0.05 mm"),
+            ("length", "250 mm"),
             ("length", "5 m"),
             ("weight", "1 kg"),
             ("weight", "500 g"),
@@ -523,6 +529,10 @@ mod tests {
             // number formatting
             ("resistance", "4.70 kΩ", "4.7 kΩ"),
             ("tolerance", ".5 %", "0.5 %"),
+            // lengths never go below mm
+            ("diameter", ".4 mm", "0.4 mm"),
+            ("diameter", "400 µm", "0.4 mm"),
+            ("length", "1500 mm", "1.5 m"),
             ("resistance", "4,7 kΩ", "4.7 kΩ"),
         ] {
             suggests(key, value, expected);
