@@ -6,6 +6,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let config = labstash::Config {
         bootstrap_token: std::env::var("BOOTSTRAP_TOKEN").ok().filter(|t| !t.is_empty()),
+        public_host: std::env::var("PUBLIC_HOST").ok().filter(|h| !h.is_empty()),
     };
 
     let pool = labstash::connect(&url).await?;

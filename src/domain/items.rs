@@ -139,6 +139,7 @@ pub async fn create(pool: &SqlitePool, auth: &Auth, new: NewItem) -> Result<Item
     }
     let mut attributes = Map::new();
     merge_attributes(&mut attributes, new.attributes, false)?;
+    let name = new.name.clone();
 
     let row = sqlx::query_as::<_, ItemRow>(
         "INSERT INTO item (name, description, category, tracking, measure, attributes, min_quantity)
@@ -154,7 +155,8 @@ pub async fn create(pool: &SqlitePool, auth: &Auth, new: NewItem) -> Result<Item
     .bind(Value::Object(attributes).to_string())
     .bind(new.min_quantity)
     .fetch_one(pool)
-    .await?;
+    .await
+    .map_err(|e| name_taken(e.into(), &name))?;
     row.into_item(Vec::new())
 }
 
@@ -210,6 +212,7 @@ pub async fn patch(pool: &SqlitePool, auth: &Auth, id: i64, patch: ItemPatch) ->
         row.attributes = Value::Object(attributes).to_string();
     }
     let archived = patch.archived.map(|a| if a { 1 } else { 0 });
+    let name = row.name.clone();
 
     let row = sqlx::query_as::<_, ItemRow>(
         "UPDATE item SET
@@ -231,7 +234,8 @@ pub async fn patch(pool: &SqlitePool, auth: &Auth, id: i64, patch: ItemPatch) ->
     .bind(archived)
     .bind(id)
     .fetch_one(&mut *tx)
-    .await?;
+    .await
+    .map_err(|e| name_taken(e.into(), &name))?;
     tx.commit().await?;
 
     let stock = load_stock(pool, Some(id)).await?.remove(&id).unwrap_or_default();
@@ -388,6 +392,17 @@ fn merge_attributes(
         }
     }
     Ok(())
+}
+
+/// The only unique rule on items is the active name (migration 0002), so a
+/// conflict here means that. Says so in words Claude and people can act on.
+fn name_taken(err: AppError, name: &str) -> AppError {
+    match err {
+        AppError::Conflict(_) => AppError::Conflict(format!(
+            "an active item named \"{name}\" already exists; search for it and use that one"
+        )),
+        other => other,
+    }
 }
 
 fn check_name(name: &str) -> Result<(), AppError> {

@@ -210,3 +210,78 @@ async fn location_cannot_move_under_its_own_descendant() {
     let (status, body) = patch(&app, &key, &grandchild["id"], json!({"parent_id": p1})).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 }
+
+// ---- what's in a location ----
+
+/// Puts `qty` of a new quantity item called `name` into `location`.
+async fn stock_item(app: &Router, key: &str, name: &str, category: &str, location: &Value, qty: i64) {
+    let (status, item) = send(app, "POST", "/v1/items", Some(key),
+        Some(json!({"name": name, "category": category, "tracking": "quantity", "measure": "pcs"}))).await;
+    assert_eq!(status, StatusCode::CREATED, "{item}");
+    let (status, op) = send(app, "POST", "/v1/operations", Some(key), Some(json!({
+        "request_id": format!("stock-{name}"),
+        "lines": [{"item_id": item["id"], "location_id": location, "delta": qty}]}))).await;
+    assert_eq!(status, StatusCode::CREATED, "{op}");
+}
+
+#[tokio::test]
+async fn one_position_holds_many_different_things() {
+    let (app, key) = owner_app().await;
+    let p1 = create_p1(&app, &key).await;
+    let (_, bin) = create(&app, &key,
+        json!({"parent_id": p1, "code": "P1-001", "kind": "storage", "name": "Bin 1"})).await;
+    stock_item(&app, &key, "Resistor 10 kΩ 0805", "resistor", &bin["id"], 100).await;
+    stock_item(&app, &key, "ESP32-C3 SuperMini", "module", &bin["id"], 2).await;
+    stock_item(&app, &key, "Servo SG90", "servo", &bin["id"], 3).await;
+
+    let (status, location) = send(&app, "GET", &format!("/v1/locations/{}", bin["id"]), Some(&key), None).await;
+    assert_eq!(status, StatusCode::OK, "{location}");
+    assert_eq!(location["code"], "P1-001");
+    let contents: Vec<(&str, i64)> = location["contents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (c["name"].as_str().unwrap(), c["quantity"].as_i64().unwrap()))
+        .collect();
+    assert_eq!(contents, [("ESP32-C3 SuperMini", 2), ("Resistor 10 kΩ 0805", 100), ("Servo SG90", 3)]);
+    assert_eq!(location["contents"][0]["code"], "P1-001");
+    assert_eq!(location["contents"][0]["category"], "module");
+}
+
+#[tokio::test]
+async fn a_shelf_shows_what_is_in_its_bins() {
+    let (app, key) = owner_app().await;
+    let p1 = create_p1(&app, &key).await;
+    let (_, bin1) = create(&app, &key,
+        json!({"parent_id": p1, "code": "P1-001", "kind": "storage", "name": "Bin 1"})).await;
+    let (_, bin2) = create(&app, &key,
+        json!({"parent_id": p1, "code": "P1-002", "kind": "storage", "name": "Bin 2"})).await;
+    let (_, elsewhere) = create(&app, &key, json!({"code": "P2", "kind": "storage", "name": "Shelf 2"})).await;
+    stock_item(&app, &key, "Resistor 10 kΩ 0805", "resistor", &bin1["id"], 100).await;
+    stock_item(&app, &key, "Servo SG90", "servo", &bin2["id"], 3).await;
+    stock_item(&app, &key, "PLA black 1 kg", "filament", &p1, 2).await;
+    stock_item(&app, &key, "Glue stick", "glue", &elsewhere["id"], 1).await;
+
+    let (status, shelf) = send(&app, "GET", &format!("/v1/locations/{p1}"), Some(&key), None).await;
+    assert_eq!(status, StatusCode::OK, "{shelf}");
+    let children: Vec<&str> = shelf["children"].as_array().unwrap().iter().map(|c| c["code"].as_str().unwrap()).collect();
+    assert_eq!(children, ["P1-001", "P1-002"]);
+    let contents: Vec<(&str, &str)> = shelf["contents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (c["code"].as_str().unwrap(), c["name"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        contents,
+        [("P1", "PLA black 1 kg"), ("P1-001", "Resistor 10 kΩ 0805"), ("P1-002", "Servo SG90")],
+        "grouped by location, P2 not included"
+    );
+}
+
+#[tokio::test]
+async fn get_unknown_location_is_404() {
+    let (app, key) = owner_app().await;
+    let (status, body) = send(&app, "GET", "/v1/locations/9999", Some(&key), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+}

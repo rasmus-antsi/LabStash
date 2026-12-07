@@ -1,0 +1,386 @@
+//! MCP tools at POST /mcp, for Claude and other AI assistants.
+//!
+//! Stateless Streamable HTTP: every request stands alone, no sessions. An axum
+//! middleware runs the same `Auth` extractor as REST and puts the result in the
+//! request; tools read it from the HTTP parts rmcp passes along. Every tool calls
+//! the same domain functions as REST, so permissions and rules are identical.
+//! Errors come back as tool results (`isError`) so Claude can read and fix them.
+
+use std::sync::Arc;
+
+use axum::{
+    Router,
+    extract::{FromRequestParts, Request, State},
+    http::request::Parts,
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+};
+use rmcp::{
+    ErrorData, ServerHandler,
+    handler::server::{tool::Extension, wrapper::Parameters},
+    model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig},
+    schemars::{self, JsonSchema},
+    tool, tool_handler, tool_router,
+    transport::streamable_http_server::{
+        StreamableHttpServerConfig, StreamableHttpService, session::never::NeverSessionManager,
+    },
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use sqlx::SqlitePool;
+
+use crate::{
+    AppState,
+    auth::Auth,
+    domain::{
+        items::{self, ItemSearch, NewItem},
+        locations::{self, NewLocation},
+        stock::{self, Line, NewOperation, Outcome},
+    },
+    error::AppError,
+};
+
+const INSTRUCTIONS: &str = "\
+Labstash is the inventory of one person's DIY lab: electronic parts, modules, \
+materials, consumables and tools. Use it to answer where things are and how many \
+there are, and to record what was added, used or moved.
+
+Locations: shelves are P1, P2...; positions inside them are P1-001, P1-002. One \
+position holds many different items. Projects and loans are locations too, so \
+using parts for a project is a move into the project's location.
+
+Values are written in SI form, and writes are refused otherwise: number, space, \
+prefix and unit, with the number from 1 to under 1000. Examples: 10 kΩ, 4.7 kΩ, \
+100 nF, 4.7 µF, 10 µH, 3.3 V, 20 mA, 250 mW, 16 MHz, 2.5 Ah, 1.75 mm, 0.4 mm, \
+500 g, 1 kg, 250 mL, 25 °C, ±1 %. Lengths never go below mm. Use µ (not u) and \
+Ω (not ohm or R). Searches are loose: 10k, 4k7, 0.1u and 10kohm all work.
+
+Items: one item per distinct thing. Name them '<Kind> <value> <package>', like \
+'Resistor 10 kΩ 0805', 'Capacitor 100 nF 50 V 0805', 'Screw M3 × 10 ISO 4762', \
+'PLA black 1 kg'. Categories are lowercase and singular (resistor, capacitor, \
+module, screw, filament, tool). Attribute keys are lowercase: resistance, \
+capacitance, inductance, voltage, current, power, frequency, tolerance, package, \
+thread, length, material, colour, diameter, weight. SMD packages use imperial \
+codes (0805). Filament is counted in rolls. Search before creating an item; \
+names are unique.
+
+Every move_stock and undo_operation needs a request_id: any new unique string. \
+Reuse a request_id only to retry the exact same call; the change then happens once. \
+When a call fails, the error message says how to fix it.";
+
+/// Mounts /mcp: the key check first, then rmcp.
+pub fn routes(state: &AppState) -> Router<AppState> {
+    let mut hosts = vec!["localhost".to_string(), "127.0.0.1".to_string(), "::1".to_string()];
+    hosts.extend(state.config.public_host.clone());
+
+    let config = StreamableHttpServerConfig::default()
+        .with_legacy_session_mode(false)
+        .with_json_response(true)
+        .with_sse_keep_alive(None)
+        .with_allowed_hosts(hosts);
+    let pool = state.pool.clone();
+    let service = StreamableHttpService::new(
+        move || Ok(Labstash::new(pool.clone())),
+        Arc::new(NeverSessionManager::default()),
+        config,
+    );
+
+    Router::new()
+        .route_service("/mcp", service)
+        .route_layer(middleware::from_fn_with_state(state.clone(), require_key))
+}
+
+/// Same 401 rules as REST. On success the `Auth` rides along in the request.
+async fn require_key(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    let (mut parts, body) = request.into_parts();
+    match Auth::from_request_parts(&mut parts, &state).await {
+        Ok(auth) => {
+            parts.extensions.insert(auth);
+            next.run(Request::from_parts(parts, body)).await
+        }
+        Err(e) => e.into_response(),
+    }
+}
+
+#[derive(Clone)]
+pub struct Labstash {
+    pool: SqlitePool,
+}
+
+// ---- tool arguments (doc comments become the descriptions Claude sees) ----
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SearchArgs {
+    /// Words that must all match: name, category, description or attribute values.
+    /// Values may be loose: 10k, 4k7, 0.1u, 100nF. Empty lists everything.
+    pub query: Option<String>,
+    /// Only this category, e.g. resistor.
+    pub category: Option<String>,
+    /// Include archived items. Default false.
+    pub include_archived: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ItemIdArgs {
+    pub item_id: i64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct LocationArgs {
+    /// Location code, e.g. P1 or P1-001. Give this or location_id.
+    pub code: Option<String>,
+    pub location_id: Option<i64>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum TrackingArg {
+    /// Counted: pieces, mm, g or mL.
+    Quantity,
+    /// Rough level: 0 out, 1 low, 2 plenty.
+    Level,
+    /// One record per physical thing (tools).
+    Unit,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum MeasureArg {
+    Pcs,
+    Mm,
+    G,
+    Ml,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct CreateItemArgs {
+    /// '<Kind> <value> <package>', e.g. 'Resistor 10 kΩ 0805'. Unique among active items.
+    pub name: String,
+    /// Lowercase singular, e.g. resistor.
+    pub category: Option<String>,
+    pub tracking: TrackingArg,
+    /// Required for quantity items; pcs for anything counted in pieces or rolls.
+    pub measure: Option<MeasureArg>,
+    /// Lowercase keys; values in SI form, e.g. {"resistance": "10 kΩ", "package": "0805"}.
+    /// Left out (not null) when missing, so the item gets an empty object.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attributes: Option<Map<String, Value>>,
+    /// Reorder point for the shopping list.
+    pub min_quantity: Option<i64>,
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum KindArg {
+    /// Shelves and positions.
+    Storage,
+    /// Parts in use for a project.
+    Project,
+    /// Lent to someone.
+    Loan,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct CreateLocationArgs {
+    /// Unique, e.g. P3 or P3-001.
+    pub code: String,
+    pub kind: KindArg,
+    pub name: String,
+    /// The shelf this position is in.
+    pub parent_id: Option<i64>,
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct MoveArgs {
+    /// New unique string per change; reuse only to retry the same call.
+    pub request_id: String,
+    pub item_id: i64,
+    /// How many (in the item's measure), more than 0.
+    pub quantity: i64,
+    /// Take from here. Leave out when adding new stock.
+    pub from_location_id: Option<i64>,
+    /// Put here. Leave out when parts are used up or thrown away.
+    pub to_location_id: Option<i64>,
+    /// Why, e.g. 'LED matrix build' or 'bought from LCSC'.
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct UndoArgs {
+    /// New unique string; reuse only to retry.
+    pub request_id: String,
+    pub operation_id: i64,
+}
+
+#[tool_router]
+impl Labstash {
+    pub fn new(pool: SqlitePool) -> Self {
+        Self { pool }
+    }
+
+    #[tool(description = "List all locations: shelves, positions, projects and loans, with codes and parent ids.")]
+    async fn list_locations(&self, Extension(parts): Extension<Parts>) -> Result<CallToolResult, ErrorData> {
+        let auth = caller(&parts)?;
+        reply(locations::list(&self.pool, &auth).await)
+    }
+
+    #[tool(description = "Find items and see where they are and how many. Each result has total and stock (location code and quantity per location). Use this to answer 'where are the 10k resistors and how many do I have?'")]
+    async fn search_items(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<SearchArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = caller(&parts)?;
+        let search = ItemSearch {
+            q: args.query,
+            category: args.category,
+            attributes: Vec::new(),
+            include_archived: args.include_archived.unwrap_or(false),
+        };
+        reply(items::search(&self.pool, &auth, search).await)
+    }
+
+    #[tool(description = "One item with its attributes, total and stock per location.")]
+    async fn get_item(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<ItemIdArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = caller(&parts)?;
+        reply(items::get(&self.pool, &auth, args.item_id).await)
+    }
+
+    #[tool(description = "What's in a location: its child positions and every item stored in it or in its positions, with quantities. Use for 'what's in P1-001?' or 'what's on shelf P1?'")]
+    async fn get_location(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<LocationArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = caller(&parts)?;
+        let result = match (args.code, args.location_id) {
+            (Some(code), _) => locations::get_by_code(&self.pool, &auth, code.trim()).await,
+            (None, Some(id)) => locations::get(&self.pool, &auth, id).await,
+            (None, None) => Err(AppError::Unprocessable("give code or location_id".into())),
+        };
+        reply(result)
+    }
+
+    #[tool(description = "Add a new item to the catalog (no stock yet; use move_stock to add some). Search first: names are unique. Values must be in SI form; the error says how to fix one.")]
+    async fn create_item(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<CreateItemArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = caller(&parts)?;
+        let new: NewItem = convert(args)?;
+        reply(items::create(&self.pool, &auth, new).await)
+    }
+
+    #[tool(description = "Add a location: a shelf (P3), a position in a shelf (P3-001, with parent_id), a project or a loan.")]
+    async fn create_location(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<CreateLocationArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = caller(&parts)?;
+        let new: NewLocation = convert(args)?;
+        reply(locations::create(&self.pool, &auth, new).await)
+    }
+
+    #[tool(description = "Change stock of a quantity item. Only to_location_id: add new stock. Only from_location_id: take out (used, thrown away). Both: move. Returns the operation; keep its id to undo.")]
+    async fn move_stock(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<MoveArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = caller(&parts)?;
+        if args.quantity <= 0 {
+            return reply::<()>(Err(AppError::Unprocessable("quantity must be more than 0".into())));
+        }
+        let mut lines = Vec::new();
+        if let Some(from) = args.from_location_id {
+            lines.push(Line { item_id: args.item_id, location_id: from, delta: -args.quantity });
+        }
+        if let Some(to) = args.to_location_id {
+            lines.push(Line { item_id: args.item_id, location_id: to, delta: args.quantity });
+        }
+        if lines.is_empty() {
+            return reply::<()>(Err(AppError::Unprocessable(
+                "give from_location_id, to_location_id or both".into(),
+            )));
+        }
+        let new = NewOperation { request_id: args.request_id, reason: args.reason, lines };
+        reply(stock::apply(&self.pool, &auth, new).await.map(operation))
+    }
+
+    #[tool(description = "Undo an operation from move_stock by recording the opposite change. Each operation can be undone once.")]
+    async fn undo_operation(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<UndoArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = caller(&parts)?;
+        let result = stock::undo(&self.pool, &auth, args.operation_id, args.request_id).await;
+        reply(result.map(operation))
+    }
+}
+
+#[tool_handler]
+impl ServerHandler for Labstash {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new("labstash", env!("CARGO_PKG_VERSION")))
+            .with_instructions(INSTRUCTIONS)
+    }
+}
+
+/// The caller, put there by `require_key`.
+fn caller(parts: &Parts) -> Result<Auth, ErrorData> {
+    parts
+        .extensions
+        .get::<Auth>()
+        .cloned()
+        .ok_or_else(|| ErrorData::internal_error("request reached a tool without a key check", None))
+}
+
+/// A new operation or a replayed retry look the same to Claude.
+fn operation(outcome: Outcome) -> stock::Operation {
+    match outcome {
+        Outcome::Created(op) | Outcome::Replayed(op) => op,
+    }
+}
+
+/// Tool arguments to the domain's input type, through JSON (same field names).
+fn convert<A: Serialize, T: for<'de> Deserialize<'de>>(args: A) -> Result<T, ErrorData> {
+    let value = serde_json::to_value(args).map_err(|e| ErrorData::invalid_params(e.to_string(), None))?;
+    serde_json::from_value(value).map_err(|e| ErrorData::invalid_params(e.to_string(), None))
+}
+
+/// Success as pretty JSON text; a domain error as an error result with a message
+/// Claude can act on.
+fn reply<T: Serialize>(result: Result<T, AppError>) -> Result<CallToolResult, ErrorData> {
+    match result {
+        Ok(value) => {
+            let text = serde_json::to_string_pretty(&value)
+                .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+            Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
+        }
+        Err(err) => {
+            let message = match err {
+                AppError::Unauthorized => "the key is missing, revoked or expired".to_string(),
+                AppError::Forbidden => {
+                    "not allowed: this key or the user's role doesn't permit that".to_string()
+                }
+                AppError::NotFound => "not found".to_string(),
+                AppError::Conflict(m) | AppError::Unprocessable(m) => m,
+                AppError::Internal(m) => {
+                    eprintln!("internal error in MCP tool: {m}");
+                    "internal error".to_string()
+                }
+            };
+            Ok(CallToolResult::error(vec![ContentBlock::text(message)]))
+        }
+    }
+}

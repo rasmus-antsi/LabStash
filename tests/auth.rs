@@ -43,7 +43,7 @@ async fn setup_with_wrong_token_is_401() {
 
 #[tokio::test]
 async fn setup_without_configured_token_is_401() {
-    let app = test_app_with(labstash::Config { bootstrap_token: None }).await;
+    let app = test_app_with(labstash::Config { bootstrap_token: None, ..Default::default() }).await;
     let (status, body) = send(&app, "POST", "/v1/setup", None, Some(setup_body(""))).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
 }

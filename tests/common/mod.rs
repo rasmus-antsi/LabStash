@@ -20,6 +20,7 @@ pub const OWNER_PASSWORD: &str = "owner-password";
 pub async fn test_app() -> Router {
     test_app_with(labstash::Config {
         bootstrap_token: Some(BOOTSTRAP.to_string()),
+        ..Default::default()
     })
     .await
 }

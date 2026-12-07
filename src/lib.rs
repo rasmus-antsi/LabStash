@@ -2,6 +2,7 @@ mod auth;
 mod domain;
 mod error;
 mod http;
+mod mcp;
 mod values;
 
 use std::{str::FromStr, sync::Arc};
@@ -32,6 +33,9 @@ pub async fn connect(url: &str) -> Result<SqlitePool, Box<dyn std::error::Error>
 pub struct Config {
     /// BOOTSTRAP_TOKEN. When unset, POST /v1/setup refuses every request.
     pub bootstrap_token: Option<String>,
+    /// PUBLIC_HOST, e.g. `labstash.up.railway.app` (no https://). Added to the hosts
+    /// /mcp accepts; without it only localhost works.
+    pub public_host: Option<String>,
 }
 
 /// Shared by all handlers. Cloned per request, so the config sits behind an Arc.
@@ -57,6 +61,7 @@ pub fn app(pool: SqlitePool, config: Config) -> Router {
         .merge(http::locations::routes())
         .merge(http::items::routes())
         .merge(http::operations::routes())
+        .merge(mcp::routes(&state))
         .with_state(state)
 }
 

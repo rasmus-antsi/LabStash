@@ -52,6 +52,9 @@ Schema conventions:
 - `level` items keep stock.quantity in 0..2. Enforced in `domain/stock.rs`, not in SQL,
   because a CHECK on `stock` can't see `item.tracking`.
 
+Active item names are unique, ignoring case (migration 0002); archived names can be reused.
+One location holds any number of different items.
+
 Nothing is deleted. Items are archived, and undo is a new operation with opposite changes.
 
 ## Access
@@ -82,7 +85,8 @@ A request needs both the actor's role and the key's scopes to allow it.
 - POST /v1/setup, POST /v1/login
 - GET, POST /v1/users; PATCH /v1/users/{id}
 - GET, POST /v1/keys; DELETE /v1/keys/{id}
-- GET, POST /v1/locations; PATCH /v1/locations/{id}
+- GET, POST /v1/locations; GET, PATCH /v1/locations/{id} (GET includes children and
+  contents of the location and everything inside it)
 - GET, POST /v1/items; GET, PATCH /v1/items/{id}
 - GET, POST /v1/items/{id}/units
 - GET, POST /v1/operations; POST /v1/operations/{id}/undo
@@ -95,13 +99,16 @@ A move is two lines in one operation:
       {"item_id":12,"location_id":31,"delta":-20},
       {"item_id":12,"location_id":90,"delta":20}]}
 
-MCP tools: list_locations, search_items, get_item (read); create_item, create_location
-(catalog:write); move_stock, undo_operation (stock:write) in M5.
+MCP tools: list_locations, search_items, get_item, get_location (read); create_item,
+create_location (catalog:write); move_stock, undo_operation (stock:write) in M5.
+move_stock takes item_id, quantity, from_location_id and/or to_location_id.
+Tool errors are results with isError and a message saying how to fix the call.
 add_unit (catalog:write), update_unit (stock:write), shopping_list (read) in M6.
 
 ## Layout
     src/main.rs     config, router, startup
     src/error.rs    one hand-written AppError
+    src/values.rs   SI value checking (strict on write) and loose search parsing
     src/auth.rs     keys, extractor, permissions
     src/domain/     items.rs, locations.rs, stock.rs (no HTTP here)
     src/http/       REST handlers
@@ -124,7 +131,8 @@ Permission checks and stock rules live below both REST and MCP.
   Done when: searching 10k finds the item even with no stock, and 4k7 is refused with "4.7 kΩ" suggested.
 - M4 Stock operations and undo.
   Done when: same request_id changes stock once, taking 99 of 20 is 409, unknown location is 422.
-- M5 MCP and first deploy.
+- M5 MCP and first deploy. Stateless Streamable HTTP (no sessions, JSON responses).
+  Dockerfile pulled forward from M8.
   Done when: Claude on my phone finds the 10k resistors and the count.
 - M6 Units, levels, shopping list.
   Done when: a tool with no location or label shows as owned, grams can be reduced and
@@ -132,7 +140,7 @@ Permission checks and stock rules live below both REST and MCP.
 - M7 CORS, OpenAPI (utoipa, not yet tested), React UI in its own repo.
   Done when: a friend can sign in from the UI and a viewer cannot change anything.
   Never pass item text to dangerouslySetInnerHTML; set a Content-Security-Policy.
-- M8 Release and backups: Dockerfile, README, LICENSE, export endpoint, CI (fmt, clippy, test).
+- M8 Release and backups: README, LICENSE, export endpoint, CI (fmt, clippy, test).
   Done when: I can rebuild my inventory on an empty server from the README and an export.
 
 ## Gotchas (checked against a working prototype)

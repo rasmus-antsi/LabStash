@@ -404,3 +404,36 @@ async fn viewer_can_search_but_needs_a_key() {
     let (status, _) = send(&app, "GET", "/v1/items?q=10k", None, None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
+
+// ---- unique names (one active item per name) ----
+
+#[tokio::test]
+async fn duplicate_active_name_is_409_ignoring_case() {
+    let (app, key) = owner_app().await;
+    create_ok(&app, &key, resistor("10 kΩ", "0805")).await;
+    let mut again = resistor("10 kΩ", "0805");
+    again["name"] = json!("resistor 10 KΩ 0805");
+    let (status, body) = create(&app, &key, again).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body["error"].as_str().unwrap_or_default().contains("already"), "{body}");
+}
+
+#[tokio::test]
+async fn an_archived_name_can_be_used_again_but_not_unarchived_into_a_clash() {
+    let (app, key) = owner_app().await;
+    let old = create_ok(&app, &key, resistor("10 kΩ", "0805")).await;
+    patch(&app, &key, &old["id"], json!({"archived": true})).await;
+    create_ok(&app, &key, resistor("10 kΩ", "0805")).await;
+
+    let (status, body) = patch(&app, &key, &old["id"], json!({"archived": false})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+}
+
+#[tokio::test]
+async fn renaming_onto_an_existing_name_is_409() {
+    let (app, key) = owner_app().await;
+    create_ok(&app, &key, resistor("10 kΩ", "0805")).await;
+    let other = create_ok(&app, &key, resistor("4.7 kΩ", "0805")).await;
+    let (status, body) = patch(&app, &key, &other["id"], json!({"name": "Resistor 10 kΩ 0805"})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+}
