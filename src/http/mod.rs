@@ -3,4 +3,5 @@
 pub mod items;
 pub mod keys;
 pub mod locations;
+pub mod operations;
 pub mod users;

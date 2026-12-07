@@ -5,6 +5,7 @@
 pub mod items;
 pub mod keys;
 pub mod locations;
+pub mod stock;
 pub mod users;
 
 use serde::{Deserialize, Deserializer};

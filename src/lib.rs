@@ -56,6 +56,7 @@ pub fn app(pool: SqlitePool, config: Config) -> Router {
         .merge(http::keys::routes())
         .merge(http::locations::routes())
         .merge(http::items::routes())
+        .merge(http::operations::routes())
         .with_state(state)
 }
 
