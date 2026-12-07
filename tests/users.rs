@@ -96,3 +96,76 @@ async fn patch_unknown_user_is_404() {
         send(&app, "PATCH", "/v1/users/9999", Some(&owner), Some(json!({"role": "viewer"}))).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 }
+
+// ---- weak-spot fixes after M2 ----
+
+#[tokio::test]
+async fn cannot_disable_the_last_owner() {
+    let (app, owner) = owner_app().await;
+    let (status, body) = send(&app, "PATCH", "/v1/users/1", Some(&owner), Some(json!({"disabled": true}))).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+
+    let (status, _) = send(&app, "GET", "/v1/users", Some(&owner), None).await;
+    assert_eq!(status, StatusCode::OK, "owner still works");
+}
+
+#[tokio::test]
+async fn cannot_demote_the_last_owner() {
+    let (app, owner) = owner_app().await;
+    let (status, body) = send(&app, "PATCH", "/v1/users/1", Some(&owner), Some(json!({"role": "editor"}))).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+}
+
+#[tokio::test]
+async fn can_demote_an_owner_when_another_owner_is_active() {
+    let (app, owner) = owner_app().await;
+    let (second_id, _) = user_with_role(&app, &owner, "owner").await;
+
+    let (status, body) = send(&app, "PATCH", "/v1/users/1", Some(&owner), Some(json!({"role": "editor"}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // The first owner's key lost admin along with the role.
+    let (status, body) = send(
+        &app,
+        "PATCH",
+        &format!("/v1/users/{second_id}"),
+        Some(&owner),
+        Some(json!({"disabled": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "first owner is an editor now: {body}");
+}
+
+#[tokio::test]
+async fn disabled_owner_does_not_count_as_active() {
+    let (app, owner) = owner_app().await;
+    let (second_id, second_key) = user_with_role(&app, &owner, "owner").await;
+    let (status, _) = send(&app, "PATCH", "/v1/users/1", Some(&second_key), Some(json!({"disabled": true}))).await;
+    assert_eq!(status, StatusCode::OK, "two owners, disabling one is fine");
+
+    // Second owner is now the only active one.
+    let (status, body) = send(
+        &app,
+        "PATCH",
+        &format!("/v1/users/{second_id}"),
+        Some(&second_key),
+        Some(json!({"role": "viewer"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+}
+
+#[tokio::test]
+async fn short_password_is_422() {
+    let (app, owner) = owner_app().await;
+    let (status, body) = send(
+        &app,
+        "POST",
+        "/v1/users",
+        Some(&owner),
+        Some(json!({"kind": "user", "name": "A", "email": "a@example.com",
+                    "role": "viewer", "password": "short"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+}

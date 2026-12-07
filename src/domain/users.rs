@@ -1,5 +1,7 @@
 //! Actors (people and agents), setup, and login.
 
+use std::sync::LazyLock;
+
 use argon2::{
     Argon2,
     password_hash::{PasswordHasher, PasswordVerifier},
@@ -14,6 +16,16 @@ use crate::{
 };
 
 const LOGIN_KEY_LIFETIME: &str = "+30 days";
+const MIN_PASSWORD_LEN: usize = 8;
+
+/// Hash of a password nobody knows, made on first use. Login checks against it
+/// when the account doesn't exist, so both paths take the same time.
+static DUMMY_HASH: LazyLock<String> = LazyLock::new(|| {
+    Argon2::default()
+        .hash_password(auth::new_key().as_bytes())
+        .expect("hash dummy password")
+        .to_string()
+});
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
 #[serde(rename_all = "lowercase")]
@@ -124,8 +136,32 @@ pub async fn patch(
     patch: ActorPatch,
 ) -> Result<Actor, AppError> {
     auth::require(auth, Scope::Admin)?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+
+    // Refuse anything that would leave no active owner: nobody could manage users again.
+    let (role, disabled_at): (Role, Option<String>) =
+        sqlx::query_as("SELECT role, disabled_at FROM actor WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(AppError::NotFound)?;
+    let is_active_owner = role == Role::Owner && disabled_at.is_none();
+    let stops_being_one =
+        patch.role.is_some_and(|r| r != Role::Owner) || patch.disabled == Some(true);
+    if is_active_owner && stops_being_one {
+        let other_owners: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM actor WHERE role = 'owner' AND disabled_at IS NULL AND id <> ?",
+        )
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if other_owners == 0 {
+            return Err(AppError::Unprocessable("can't remove the last active owner".into()));
+        }
+    }
+
     let disabled = patch.disabled.map(|d| if d { 1 } else { 0 });
-    sqlx::query_as::<_, Actor>(
+    let actor = sqlx::query_as::<_, Actor>(
         "UPDATE actor SET
              name = COALESCE(?, name),
              role = COALESCE(?, role),
@@ -141,9 +177,10 @@ pub async fn patch(
     .bind(patch.role)
     .bind(disabled)
     .bind(id)
-    .fetch_optional(pool)
-    .await?
-    .ok_or(AppError::NotFound)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(actor)
 }
 
 /// Creates the first owner. Wrong or unset token is 401; once anyone exists, 409.
@@ -198,12 +235,16 @@ pub async fn login(pool: &SqlitePool, req: LoginRequest) -> Result<LoginResponse
     .bind(&req.email)
     .fetch_optional(pool)
     .await?;
-    let Some(LoginRow { id, password_hash: Some(hash), disabled_at: None }) = row else {
+    // Run Argon2 even when there's no usable account, so a fast 401 doesn't
+    // reveal that an email is unknown or disabled.
+    let (id, hash) = match row {
+        Some(LoginRow { id, password_hash: Some(hash), disabled_at: None }) => (Some(id), Some(hash)),
+        _ => (None, None),
+    };
+    let valid = verify_password(req.password, hash).await?;
+    let Some(id) = id.filter(|_| valid) else {
         return Err(AppError::Unauthorized);
     };
-    if !verify_password(req.password, hash).await? {
-        return Err(AppError::Unauthorized);
-    }
 
     // All scopes: the role limits what the key can do, and a later role change
     // takes effect without logging in again.
@@ -221,6 +262,11 @@ pub async fn login(pool: &SqlitePool, req: LoginRequest) -> Result<LoginResponse
 /// Argon2 is slow on purpose. `spawn_blocking` runs it on a thread meant for
 /// blocking work, so it doesn't stall other requests.
 async fn hash_password(password: String) -> Result<String, AppError> {
+    if password.chars().count() < MIN_PASSWORD_LEN {
+        return Err(AppError::Unprocessable(format!(
+            "password must be at least {MIN_PASSWORD_LEN} characters"
+        )));
+    }
     tokio::task::spawn_blocking(move || {
         Argon2::default()
             .hash_password(password.as_bytes())
@@ -231,11 +277,17 @@ async fn hash_password(password: String) -> Result<String, AppError> {
     .map_err(|e| AppError::Internal(e.to_string()))?
 }
 
-async fn verify_password(password: String, hash: String) -> Result<bool, AppError> {
+/// With no hash, checks against a dummy so it takes as long as a real check, then fails.
+async fn verify_password(password: String, hash: Option<String>) -> Result<bool, AppError> {
     tokio::task::spawn_blocking(move || {
-        Argon2::default()
-            .verify_password(password.as_bytes(), hash.as_str())
-            .is_ok()
+        let argon2 = Argon2::default();
+        match hash {
+            Some(hash) => argon2.verify_password(password.as_bytes(), hash.as_str()).is_ok(),
+            None => {
+                let _ = argon2.verify_password(password.as_bytes(), DUMMY_HASH.as_str());
+                false
+            }
+        }
     })
     .await
     .map_err(|e| AppError::Internal(e.to_string()))

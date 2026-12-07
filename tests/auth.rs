@@ -262,3 +262,17 @@ async fn editor_cannot_manage_users() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
 }
+
+#[tokio::test]
+async fn setup_with_short_password_is_422() {
+    let app = test_app().await;
+    let (status, body) = send(
+        &app,
+        "POST",
+        "/v1/setup",
+        None,
+        Some(json!({"token": BOOTSTRAP, "name": "Owner", "email": OWNER_EMAIL, "password": "short"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+}

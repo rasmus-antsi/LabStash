@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 pub const BOOTSTRAP: &str = "test-bootstrap-token";
-pub const OWNER_EMAIL: &str = "owner@example.com";
+pub const OWNER_EMAIL: &str = "first-owner@example.com";
 pub const OWNER_PASSWORD: &str = "owner-password";
 
 /// A fresh app with BOOTSTRAP_TOKEN set and no users yet.
