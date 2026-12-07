@@ -1,10 +1,16 @@
+mod auth;
 mod domain;
 mod error;
 mod http;
 
-use std::str::FromStr;
+use std::{str::FromStr, sync::Arc};
 
-use axum::{Router, extract::State, http::StatusCode, routing::get};
+use axum::{
+    Router,
+    extract::{FromRef, State},
+    http::StatusCode,
+    routing::get,
+};
 use sqlx::{
     SqlitePool,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
@@ -20,11 +26,35 @@ pub async fn connect(url: &str) -> Result<SqlitePool, Box<dyn std::error::Error>
     Ok(pool)
 }
 
-pub fn app(pool: SqlitePool) -> Router {
+/// Settings read from the environment in main.rs and passed in, so tests can set them.
+#[derive(Debug, Clone, Default)]
+pub struct Config {
+    /// BOOTSTRAP_TOKEN. When unset, POST /v1/setup refuses every request.
+    pub bootstrap_token: Option<String>,
+}
+
+/// Shared by all handlers. Cloned per request, so the config sits behind an Arc.
+#[derive(Clone)]
+pub(crate) struct AppState {
+    pub pool: SqlitePool,
+    pub config: Arc<Config>,
+}
+
+/// Lets handlers (and the Auth extractor) ask for just `State<SqlitePool>`.
+impl FromRef<AppState> for SqlitePool {
+    fn from_ref(state: &AppState) -> Self {
+        state.pool.clone()
+    }
+}
+
+pub fn app(pool: SqlitePool, config: Config) -> Router {
+    let state = AppState { pool, config: Arc::new(config) };
     Router::new()
         .route("/health", get(health))
+        .merge(http::users::routes())
+        .merge(http::keys::routes())
         .merge(http::locations::routes())
-        .with_state(pool)
+        .with_state(state)
 }
 
 async fn health(State(pool): State<SqlitePool>) -> Result<&'static str, StatusCode> {

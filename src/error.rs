@@ -9,6 +9,10 @@ use sqlx::error::ErrorKind;
 /// The one error type handlers return. Responds with `{"error": "..."}`.
 #[derive(Debug)]
 pub enum AppError {
+    /// No key, or the key is unknown, revoked, expired, or its actor is disabled.
+    Unauthorized,
+    /// Known caller, but the role or key scopes don't allow this.
+    Forbidden,
     /// The resource named in the URL path doesn't exist.
     NotFound,
     /// A unique rule was broken (duplicate code, label, ...).
@@ -22,6 +26,8 @@ pub enum AppError {
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let (status, message) = match self {
+            AppError::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized".to_string()),
+            AppError::Forbidden => (StatusCode::FORBIDDEN, "forbidden".to_string()),
             AppError::NotFound => (StatusCode::NOT_FOUND, "not found".to_string()),
             AppError::Conflict(m) => (StatusCode::CONFLICT, m),
             AppError::Unprocessable(m) => (StatusCode::UNPROCESSABLE_ENTITY, m),

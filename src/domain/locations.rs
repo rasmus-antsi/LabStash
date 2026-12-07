@@ -2,7 +2,10 @@ use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, SqlitePool};
 
 use super::double_option;
-use crate::error::AppError;
+use crate::{
+    auth::{self, Auth, Scope},
+    error::AppError,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
 #[serde(rename_all = "lowercase")]
@@ -44,7 +47,8 @@ pub struct LocationPatch {
     pub description: Option<Option<String>>,
 }
 
-pub async fn list(pool: &SqlitePool) -> Result<Vec<Location>, AppError> {
+pub async fn list(pool: &SqlitePool, auth: &Auth) -> Result<Vec<Location>, AppError> {
+    auth::require(auth, Scope::Read)?;
     let locations = sqlx::query_as::<_, Location>(
         "SELECT id, parent_id, code, kind, name, description FROM location ORDER BY code",
     )
@@ -54,7 +58,8 @@ pub async fn list(pool: &SqlitePool) -> Result<Vec<Location>, AppError> {
 }
 
 /// An unknown `parent_id` fails the foreign key (422); a taken `code` fails UNIQUE (409).
-pub async fn create(pool: &SqlitePool, new: NewLocation) -> Result<Location, AppError> {
+pub async fn create(pool: &SqlitePool, auth: &Auth, new: NewLocation) -> Result<Location, AppError> {
+    auth::require(auth, Scope::CatalogWrite)?;
     let location = sqlx::query_as::<_, Location>(
         "INSERT INTO location (parent_id, code, kind, name, description)
          VALUES (?, ?, ?, ?, ?)
@@ -71,7 +76,13 @@ pub async fn create(pool: &SqlitePool, new: NewLocation) -> Result<Location, App
 }
 
 /// Read, apply the patch in Rust, write back, all in one write transaction.
-pub async fn patch(pool: &SqlitePool, id: i64, patch: LocationPatch) -> Result<Location, AppError> {
+pub async fn patch(
+    pool: &SqlitePool,
+    auth: &Auth,
+    id: i64,
+    patch: LocationPatch,
+) -> Result<Location, AppError> {
+    auth::require(auth, Scope::CatalogWrite)?;
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
 
     let mut location = sqlx::query_as::<_, Location>(
@@ -83,6 +94,28 @@ pub async fn patch(pool: &SqlitePool, id: i64, patch: LocationPatch) -> Result<L
     .ok_or(AppError::NotFound)?;
 
     if let Some(parent_id) = patch.parent_id {
+        if let Some(new_parent) = parent_id {
+            // Walk up from the new parent. Reaching this location means a loop
+            // (including "my own parent", where the walk starts on it).
+            let would_loop: bool = sqlx::query_scalar(
+                "WITH RECURSIVE ancestor(id) AS (
+                     SELECT ?
+                     UNION
+                     SELECT l.parent_id FROM location l JOIN ancestor a ON l.id = a.id
+                     WHERE l.parent_id IS NOT NULL
+                 )
+                 SELECT EXISTS (SELECT 1 FROM ancestor WHERE id = ?)",
+            )
+            .bind(new_parent)
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if would_loop {
+                return Err(AppError::Unprocessable(
+                    "a location can't be inside itself".into(),
+                ));
+            }
+        }
         location.parent_id = parent_id;
     }
     if let Some(code) = patch.code {

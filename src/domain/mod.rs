@@ -1,7 +1,10 @@
 //! Business rules and database access. Nothing here knows about HTTP,
-//! so REST handlers and MCP tools can share it.
+//! so REST handlers and MCP tools can share it. Functions that act for a
+//! caller take `&Auth` and check permissions themselves.
 
+pub mod keys;
 pub mod locations;
+pub mod users;
 
 use serde::{Deserialize, Deserializer};
 

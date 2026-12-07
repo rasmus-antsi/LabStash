@@ -22,6 +22,8 @@ and how many I have.
 - `unit`: one record per thing, with status and optional `remaining`. Location and label
   are optional (most tools are just "I own this").
 
+A location can't be its own parent or ancestor (422).
+
 Projects and borrowers are locations (`kind` = project or loan), so using or lending
 something is an ordinary move and "free" stock means `kind` = storage.
 
@@ -59,9 +61,13 @@ A request needs both the actor's role and the key's scopes to allow it.
 | catalog:write | create/edit items, units, locations | no | yes | yes |
 | admin | users, other people's keys | no | no | yes |
 
-- Keys: `inv_` + 32 random bytes, shown once, stored as SHA-256.
-- Passwords: Argon2. Login returns an expiring key, so there is one auth path.
-- First owner: POST /v1/setup with BOOTSTRAP_TOKEN; refuses once any user exists.
+- Keys: `inv_` + 32 random bytes as hex, shown once, stored as SHA-256 hex.
+  Sent as `Authorization: Bearer inv_...`.
+- A new key's scopes must be ones the calling key already has (403 otherwise), so a
+  read-only key can't mint a write key. Only admin can make keys for other actors.
+- Passwords: Argon2. Login returns a key that expires after 30 days, so there is one auth path.
+- First owner: POST /v1/setup with BOOTSTRAP_TOKEN in the body; wrong or unset token is 401,
+  refuses with 409 once any user exists. Returns the owner and a key.
 - Missing, revoked, expired or disabled: 401. Not permitted: 403.
 - Status codes: 404 only when the resource in the URL path doesn't exist. An unknown id
   inside the request body (parent, location, item) is 422. Unique conflicts are 409.
@@ -106,7 +112,8 @@ Permission checks and stock rules live below both REST and MCP.
   Done when: curl answers and the database file exists.
 - M1 Schema and locations: all tables with CHECK constraints, AppError, location create/list/patch.
   Done when: P1 and P1-001 exist, duplicate code is 409, unknown parent is 422.
-- M2 Keys and permissions: Auth extractor, new_key, hash_key, require(auth, scope), setup, keys.
+- M2 Keys and permissions: Auth extractor, new_key, hash_key, require(auth, scope), setup, keys,
+  users (create, list, patch role/disabled), Argon2 passwords and login. Locations refuse cycles.
   Done when: tests show 401 revoked key, 401 disabled user, 403 viewer writing.
 - M3 Items and search: create/get/patch/archive; search q, category, attributes; show locations and amounts.
   Done when: searching 10k finds the item even with no stock.
@@ -117,7 +124,7 @@ Permission checks and stock rules live below both REST and MCP.
 - M6 Units, levels, shopping list.
   Done when: a tool with no location or label shows as owned, grams can be reduced and
   undone, parts in a project don't count as free.
-- M7 Users, login, CORS, OpenAPI (utoipa, not yet tested), React UI in its own repo.
+- M7 CORS, OpenAPI (utoipa, not yet tested), React UI in its own repo.
   Done when: a friend can sign in from the UI and a viewer cannot change anything.
   Never pass item text to dangerouslySetInnerHTML; set a Content-Security-Policy.
 - M8 Release and backups: Dockerfile, README, LICENSE, export endpoint, CI (fmt, clippy, test).
