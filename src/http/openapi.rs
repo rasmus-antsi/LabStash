@@ -39,6 +39,7 @@ const PUBLIC: &[&str] = &["/health", "/openapi.json", "/v1/setup", "/v1/login"];
         super::users::login,
         super::users::logout,
         super::users::me,
+        super::users::change_password,
         super::users::list,
         super::users::create,
         super::users::update,
@@ -59,6 +60,8 @@ const PUBLIC: &[&str] = &["/health", "/openapi.json", "/v1/setup", "/v1/login"];
         super::operations::list,
         super::operations::create,
         super::operations::undo,
+        super::backup::export,
+        super::backup::import,
     ),
     components(schemas(ErrorBody)),
     modifiers(&CommonResponses),
@@ -69,6 +72,7 @@ const PUBLIC: &[&str] = &["/health", "/openapi.json", "/v1/setup", "/v1/login"];
         (name = "locations", description = "Shelves, positions, projects and loans"),
         (name = "items", description = "The catalog, with stock and units"),
         (name = "operations", description = "Moves, level and unit changes, undo"),
+        (name = "backup", description = "Export everything; import it on an empty server (admin)"),
     )
 )]
 pub struct ApiDoc;

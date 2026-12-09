@@ -1,9 +1,4 @@
-use axum::{
-    Json, Router,
-    extract::{Path, State},
-    http::StatusCode,
-    routing::get,
-};
+use axum::{Router, extract::State, http::StatusCode, routing::get};
 use sqlx::PgPool;
 
 use crate::{
@@ -14,6 +9,7 @@ use crate::{
         units::{self, NewUnit, Unit},
     },
     error::{AppError, ErrorBody},
+    http::extract::{Json, Path},
 };
 
 pub fn routes() -> Router<AppState> {

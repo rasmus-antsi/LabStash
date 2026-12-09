@@ -18,6 +18,8 @@ and how many I have.
   Writes with a non-standard value are 422 with a suggested fix; searches accept loose
   input (`4k7`, `0.1u`, `10K`) and convert it before matching.
 - Not in v1: bills of materials, suppliers, purchasing, OAuth, barcodes, uploads.
+- Headless: no UI in this repo. Front ends are separate projects (anyone can build one)
+  against /openapi.json; the server enforces every rule whatever a UI shows.
 - Postgres (switched from SQLite before the first deploy): managed backups on Railway,
   reachable over the private network, no single-instance volume limit.
 
@@ -89,6 +91,7 @@ A request needs both the actor's role and the key's scopes to allow it.
 - GET /openapi.json (public)
 - POST /v1/setup, POST /v1/login, POST /v1/logout (revokes the calling key)
 - GET /v1/me (actor, the key used, and `permissions`: scopes both role and key allow)
+- POST /v1/me/password (current_password, new_password)
 - GET, POST /v1/users; PATCH /v1/users/{id}
 - GET, POST /v1/keys; DELETE /v1/keys/{id}
 - GET, POST /v1/locations; GET, PATCH /v1/locations/{id} (GET includes children and
@@ -97,6 +100,7 @@ A request needs both the actor's role and the key's scopes to allow it.
 - GET, POST /v1/items/{id}/units
 - GET, POST /v1/operations; POST /v1/operations/{id}/undo
 - GET /v1/shopping-list (what's below its minimum or running low)
+- GET /v1/export, POST /v1/import (admin)
 - POST /mcp
 
 A move is two lines in one operation:
@@ -133,13 +137,34 @@ M7 decisions:
   when a route isn't documented. No Swagger UI: the server stays headless.
 - The UI shows controls from GET /v1/me `permissions`; the server still checks every write.
 
+M8 decisions (v1.0.0):
+- Export (admin) is one JSON document: format "labstash", version 1, actors (no
+  password hashes), locations, items, units, stock (quantity > 0) and every operation
+  with its lines and unit changes. Never keys. Read in one REPEATABLE READ transaction.
+- Import (admin) only on a server with no locations, items, units or operations (409
+  otherwise), all in one transaction. Ids are kept and sequences moved past them.
+  Actors are matched by email; the rest are created disabled without a password and
+  listed in `disabled_actors`. The file is checked like any write (conventions,
+  references, location cycles); stock must equal the sum of the movements and is
+  rebuilt from them. A bad file is 422, including unique clashes inside it. Body limit
+  256 MB. Version bumps must keep importing older versions.
+- Passwords: POST /v1/me/password needs the current one (wrong: 422; agents: 422).
+  PATCH /v1/users/{id} takes `password` (admin, users only). Both revoke the person's
+  login keys (named "login"), except the key making the change; named keys stay.
+- Every error is `{"error"}`: `http::extract::{Json, Path, Query}` wrap axum's
+  extractors and keep their status (400, 413, 415, 422); unknown routes are 404 and
+  wrong methods 405 through router fallbacks.
+- Logging with tracing: one INFO line per request from tower-http's TraceLayer (no
+  headers), internal errors at ERROR, RUST_LOG overrides. Graceful shutdown on
+  SIGTERM/Ctrl-C.
+
 ## Layout
     src/main.rs     config, router, startup
     src/error.rs    one hand-written AppError
     src/values.rs   SI value checking (strict on write) and loose search parsing
     src/auth.rs     keys, extractor, permissions
     src/domain/     items.rs, locations.rs, stock.rs (no HTTP here)
-    src/http/       REST handlers
+    src/http/       REST handlers, extract.rs (JSON-error extractors), openapi.rs
     src/mcp.rs      MCP tools
     tests/          API tests against a temporary database
 
@@ -165,11 +190,14 @@ Permission checks and stock rules live below both REST and MCP.
 - M6 Units, levels, shopping list.
   Done when: a tool with no location or label shows as owned, grams can be reduced and
   undone, parts in a project don't count as free.
-- M7 CORS, OpenAPI (utoipa, not yet tested), React UI in its own repo.
-  Done when: a friend can sign in from the UI and a viewer cannot change anything.
-  Never pass item text to dangerouslySetInnerHTML; set a Content-Security-Policy.
-- M8 Release and backups: README, LICENSE, export endpoint, CI (fmt, clippy, test).
-  Done when: I can rebuild my inventory on an empty server from the README and an export.
+- M7 CORS, OpenAPI, GET /v1/me, POST /v1/logout. (The React UI moved out: a separate
+  project, not a milestone here.)
+  Done when: a friend can sign in through the API a UI uses and a viewer cannot change
+  anything (tests/session.rs). Done 2026-12-09.
+- M8 Release and backups: export and import, password changes, JSON errors everywhere,
+  request logging, graceful shutdown, README, LICENSE, CI (fmt, clippy, test). v1.0.0.
+  Done when: I can rebuild my inventory on an empty server from the README and an
+  export (tests/export.rs). Done 2026-12-09.
 
 ## Gotchas (checked against a working prototype)
 - Never edit a migration that has run. In early development, drop and recreate the

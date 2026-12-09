@@ -580,9 +580,9 @@ fn reply<T: Serialize>(result: Result<T, AppError>) -> Result<CallToolResult, Er
                     "not allowed: this key or the user's role doesn't permit that".to_string()
                 }
                 AppError::NotFound => "not found".to_string(),
-                AppError::Conflict(m) | AppError::Unprocessable(m) => m,
+                AppError::Conflict(m) | AppError::Unprocessable(m) | AppError::Rejected(_, m) => m,
                 AppError::Internal(m) => {
-                    eprintln!("internal error in MCP tool: {m}");
+                    tracing::error!("internal error in MCP tool: {m}");
                     "internal error".to_string()
                 }
             };

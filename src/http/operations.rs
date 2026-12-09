@@ -1,6 +1,6 @@
 use axum::{
-    Json, Router,
-    extract::{Path, Query, State},
+    Router,
+    extract::State,
     http::StatusCode,
     routing::{get, post},
 };
@@ -12,6 +12,7 @@ use crate::{
     auth::Auth,
     domain::stock::{self, NewOperation, Operation, OperationQuery, Outcome},
     error::{AppError, ErrorBody},
+    http::extract::{Json, Path, Query},
 };
 
 pub fn routes() -> Router<AppState> {

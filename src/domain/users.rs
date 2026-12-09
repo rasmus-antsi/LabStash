@@ -16,6 +16,8 @@ use crate::{
 };
 
 const LOGIN_KEY_LIFETIME: &str = "30 days";
+/// Keys made by login are named this, so a password change can end those sign-ins.
+const LOGIN_KEY_NAME: &str = "login";
 const MIN_PASSWORD_LEN: usize = 8;
 
 /// Hash of a password nobody knows, made on first use. Login checks against it
@@ -63,6 +65,14 @@ pub struct ActorPatch {
     pub name: Option<String>,
     pub role: Option<Role>,
     pub disabled: Option<bool>,
+    /// Sets a new password (users only) and ends their sign-ins (login keys).
+    pub password: Option<String>,
+}
+
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub struct PasswordChange {
+    pub current_password: String,
+    pub new_password: String,
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -165,15 +175,25 @@ pub async fn patch(
     patch: ActorPatch,
 ) -> Result<Actor, AppError> {
     auth::require(auth, Scope::Admin)?;
+    // Argon2 is slow, so hash before taking the write lock.
+    let password_hash = match patch.password {
+        Some(password) => Some(hash_password(password).await?),
+        None => None,
+    };
     let mut tx = crate::db::begin_write(pool).await?;
 
     // Refuse anything that would leave no active owner: nobody could manage users again.
-    let (role, disabled_at): (Role, Option<String>) =
-        sqlx::query_as("SELECT role, disabled_at FROM actor WHERE id = $1")
+    let (kind, role, disabled_at): (ActorKind, Role, Option<String>) =
+        sqlx::query_as("SELECT kind, role, disabled_at FROM actor WHERE id = $1")
             .bind(id)
             .fetch_optional(&mut *tx)
             .await?
             .ok_or(AppError::NotFound)?;
+    if password_hash.is_some() && kind == ActorKind::Agent {
+        return Err(AppError::Unprocessable(
+            "agents have no password; they use keys".into(),
+        ));
+    }
     let is_active_owner = role == Role::Owner && disabled_at.is_none();
     let stops_being_one =
         patch.role.is_some_and(|r| r != Role::Owner) || patch.disabled == Some(true);
@@ -210,8 +230,63 @@ pub async fn patch(
     .bind(id)
     .fetch_one(&mut *tx)
     .await?;
+    if let Some(hash) = password_hash {
+        set_password(&mut tx, id, &hash, None).await?;
+    }
     tx.commit().await?;
     Ok(actor)
+}
+
+/// POST /v1/me/password. The caller stays signed in with this key; their other
+/// sign-ins end. Named API keys keep working.
+pub async fn change_password(
+    pool: &PgPool,
+    auth: &Auth,
+    change: PasswordChange,
+) -> Result<(), AppError> {
+    let current: Option<String> =
+        sqlx::query_scalar("SELECT password_hash FROM actor WHERE id = $1")
+            .bind(auth.actor_id)
+            .fetch_one(pool)
+            .await?;
+    let Some(current) = current else {
+        return Err(AppError::Unprocessable(
+            "agents have no password; they use keys".into(),
+        ));
+    };
+    if !verify_password(change.current_password, Some(current)).await? {
+        return Err(AppError::Unprocessable("current_password is wrong".into()));
+    }
+    let hash = hash_password(change.new_password).await?;
+    let mut tx = crate::db::begin_write(pool).await?;
+    set_password(&mut tx, auth.actor_id, &hash, Some(auth.key_id)).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Stores a new hash and revokes the actor's login keys, except `keep`.
+async fn set_password(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    actor_id: i64,
+    hash: &str,
+    keep: Option<i64>,
+) -> Result<(), AppError> {
+    sqlx::query("UPDATE actor SET password_hash = $1 WHERE id = $2")
+        .bind(hash)
+        .bind(actor_id)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query(
+        "UPDATE api_key SET revoked_at = utc_now()
+         WHERE actor_id = $1 AND name = $2 AND revoked_at IS NULL
+           AND id IS DISTINCT FROM $3",
+    )
+    .bind(actor_id)
+    .bind(LOGIN_KEY_NAME)
+    .bind(keep)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 /// Creates the first owner. Wrong or unset token is 401; once anyone exists, 409.
@@ -289,7 +364,7 @@ pub async fn login(pool: &PgPool, req: LoginRequest) -> Result<LoginResponse, Ap
         .bind(LOGIN_KEY_LIFETIME)
         .fetch_one(&mut *tx)
         .await?;
-    let created = keys::insert(&mut tx, id, "login", &Scope::ALL, Some(&expires_at)).await?;
+    let created = keys::insert(&mut tx, id, LOGIN_KEY_NAME, &Scope::ALL, Some(&expires_at)).await?;
     tx.commit().await?;
     Ok(LoginResponse {
         key: created.key,

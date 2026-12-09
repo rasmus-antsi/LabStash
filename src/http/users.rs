@@ -1,6 +1,6 @@
 use axum::{
-    Json, Router,
-    extract::{Path, State},
+    Router,
+    extract::State,
     http::StatusCode,
     routing::{get, patch, post},
 };
@@ -11,10 +11,11 @@ use crate::{
     auth::Auth,
     domain::keys,
     domain::users::{
-        self, Actor, ActorPatch, LoginRequest, LoginResponse, Me, NewActor, SetupRequest,
-        SetupResponse,
+        self, Actor, ActorPatch, LoginRequest, LoginResponse, Me, NewActor, PasswordChange,
+        SetupRequest, SetupResponse,
     },
     error::{AppError, ErrorBody},
+    http::extract::{Json, Path},
 };
 
 pub fn routes() -> Router<AppState> {
@@ -23,6 +24,7 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/login", post(login))
         .route("/v1/logout", post(logout))
         .route("/v1/me", get(me))
+        .route("/v1/me/password", post(change_password))
         .route("/v1/users", get(list).post(create))
         .route("/v1/users/{id}", patch(update))
 }
@@ -68,6 +70,19 @@ async fn me(State(pool): State<PgPool>, auth: Auth) -> Result<Json<Me>, AppError
     Ok(Json(users::me(&pool, &auth).await?))
 }
 
+/// Changes your own password. This key stays signed in; your other sign-ins end.
+#[utoipa::path(post, path = "/v1/me/password", operation_id = "changePassword", tag = "session",
+    request_body = PasswordChange,
+    responses((status = 204, description = "Changed")))]
+async fn change_password(
+    State(pool): State<PgPool>,
+    auth: Auth,
+    Json(change): Json<PasswordChange>,
+) -> Result<StatusCode, AppError> {
+    users::change_password(&pool, &auth, change).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// Every person and agent (admin).
 #[utoipa::path(get, path = "/v1/users", operation_id = "listUsers", tag = "users", responses((status = 200, body = Vec<Actor>)))]
 async fn list(State(pool): State<PgPool>, auth: Auth) -> Result<Json<Vec<Actor>>, AppError> {
@@ -88,7 +103,8 @@ async fn create(
     ))
 }
 
-/// Renames, changes the role of, or disables an actor (admin). The last owner stays.
+/// Renames, changes the role of, disables or sets the password of an actor (admin).
+/// A new password ends that person's sign-ins. The last active owner stays.
 #[utoipa::path(patch, path = "/v1/users/{id}", operation_id = "updateUser", tag = "users", params(("id" = i64, Path, description = "Actor id")), request_body = ActorPatch,
     responses((status = 200, body = Actor)))]
 async fn update(

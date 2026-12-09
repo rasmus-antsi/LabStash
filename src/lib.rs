@@ -15,6 +15,10 @@ use axum::{
     routing::get,
 };
 use sqlx::{PgPool, postgres::PgPoolOptions};
+use tower_http::trace::{DefaultMakeSpan, DefaultOnResponse, TraceLayer};
+use tracing::Level;
+
+use crate::error::AppError;
 
 /// Connects to Postgres (`postgres://user:pass@host:5432/db`) and runs migrations.
 /// On Railway the URL points at the private network (`*.railway.internal`).
@@ -68,9 +72,28 @@ pub fn app(pool: PgPool, config: Config) -> Router {
         .merge(http::items::routes())
         .merge(http::operations::routes())
         .merge(http::units::routes())
+        .merge(http::backup::routes())
+        .fallback(not_found)
+        .method_not_allowed_fallback(method_not_allowed)
         .layer(http::cors(&state.config.web_origins));
     // Merged after the CORS layer, so /mcp never answers browsers on other origins.
-    rest.merge(mcp::routes(&state)).with_state(state)
+    rest.merge(mcp::routes(&state))
+        // One INFO line per request: method, path, status, time. Headers (with the
+        // Authorization key) are never logged.
+        .layer(
+            TraceLayer::new_for_http()
+                .make_span_with(DefaultMakeSpan::new().level(Level::INFO))
+                .on_response(DefaultOnResponse::new().level(Level::INFO)),
+        )
+        .with_state(state)
+}
+
+async fn not_found() -> AppError {
+    AppError::NotFound
+}
+
+async fn method_not_allowed() -> AppError {
+    AppError::Rejected(StatusCode::METHOD_NOT_ALLOWED, "method not allowed".into())
 }
 
 /// Liveness: answers "ok" when the database is reachable.

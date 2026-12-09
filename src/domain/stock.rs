@@ -43,7 +43,7 @@ impl UnitChangeRequest {
 }
 
 /// What a unit was before and after, all three fields, so undo can restore it.
-#[derive(Debug, Clone, Serialize, FromRow, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow, utoipa::ToSchema)]
 pub struct UnitChange {
     pub unit_id: i64,
     pub from_location_id: Option<i64>,

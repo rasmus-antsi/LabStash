@@ -26,6 +26,9 @@ pub enum AppError {
     Conflict(String),
     /// The request is well-formed but refers to something missing or breaks a rule.
     Unprocessable(String),
+    /// axum refused the request before a handler ran (bad JSON, bad path or query,
+    /// unknown route). Keeps axum's status and message.
+    Rejected(StatusCode, String),
     /// Anything unexpected. Details are logged, not sent to the client.
     Internal(String),
 }
@@ -38,8 +41,9 @@ impl IntoResponse for AppError {
             AppError::NotFound => (StatusCode::NOT_FOUND, "not found".to_string()),
             AppError::Conflict(m) => (StatusCode::CONFLICT, m),
             AppError::Unprocessable(m) => (StatusCode::UNPROCESSABLE_ENTITY, m),
+            AppError::Rejected(status, m) => (status, m),
             AppError::Internal(m) => {
-                eprintln!("internal error: {m}");
+                tracing::error!("internal error: {m}");
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "internal error".to_string(),

@@ -463,6 +463,21 @@ fn name_taken(err: AppError, name: &str) -> AppError {
     }
 }
 
+/// The rules POST /v1/items applies, for import. Returns the attributes in stored form.
+pub(crate) fn check_item(
+    name: &str,
+    category: Option<&str>,
+    attributes: Map<String, Value>,
+) -> Result<Map<String, Value>, AppError> {
+    check_name(name)?;
+    if let Some(category) = category {
+        check_category(category)?;
+    }
+    let mut stored = Map::new();
+    merge_attributes(&mut stored, attributes, false)?;
+    Ok(stored)
+}
+
 fn check_name(name: &str) -> Result<(), AppError> {
     if name.trim().is_empty() {
         return Err(AppError::Unprocessable("name can't be empty".into()));

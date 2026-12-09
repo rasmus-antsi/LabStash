@@ -2,6 +2,7 @@
 //! so REST handlers and MCP tools can share it. Functions that act for a
 //! caller take `&Auth` and check permissions themselves.
 
+pub mod backup;
 pub mod items;
 pub mod keys;
 pub mod locations;
