@@ -10,7 +10,7 @@ use crate::{
     AppState,
     auth::Auth,
     domain::locations::{self, Location, LocationDetail, LocationPatch, NewLocation},
-    error::AppError,
+    error::{AppError, ErrorBody},
 };
 
 pub fn routes() -> Router<AppState> {
@@ -19,10 +19,15 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/locations/{id}", get(get_one).patch(update))
 }
 
+/// Every location, storage, projects and loans.
+#[utoipa::path(get, path = "/v1/locations", operation_id = "listLocations", tag = "locations", responses((status = 200, body = Vec<Location>)))]
 async fn list(State(pool): State<PgPool>, auth: Auth) -> Result<Json<Vec<Location>>, AppError> {
     Ok(Json(locations::list(&pool, &auth).await?))
 }
 
+/// Creates a location. Codes are unique (P1, P1-001).
+#[utoipa::path(post, path = "/v1/locations", operation_id = "createLocation", tag = "locations", request_body = NewLocation,
+    responses((status = 201, body = Location), (status = 409, description = "Code already used", body = ErrorBody)))]
 async fn create(
     State(pool): State<PgPool>,
     auth: Auth,
@@ -32,6 +37,9 @@ async fn create(
     Ok((StatusCode::CREATED, Json(location)))
 }
 
+/// Changes a location. A location can't move inside itself.
+#[utoipa::path(patch, path = "/v1/locations/{id}", operation_id = "updateLocation", tag = "locations", params(("id" = i64, Path, description = "Location id")), request_body = LocationPatch,
+    responses((status = 200, body = Location), (status = 409, description = "Code already used", body = ErrorBody)))]
 async fn update(
     State(pool): State<PgPool>,
     auth: Auth,
@@ -41,6 +49,9 @@ async fn update(
     Ok(Json(locations::patch(&pool, &auth, id, patch).await?))
 }
 
+/// A location with its children and everything inside it.
+#[utoipa::path(get, path = "/v1/locations/{id}", operation_id = "getLocation", tag = "locations", params(("id" = i64, Path, description = "Location id")),
+    responses((status = 200, body = LocationDetail)))]
 async fn get_one(
     State(pool): State<PgPool>,
     auth: Auth,

@@ -7,7 +7,7 @@ use crate::{
 };
 
 /// A key as listed. The secret and its hash never leave the server.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ApiKey {
     pub id: i64,
     pub actor_id: i64,
@@ -18,14 +18,14 @@ pub struct ApiKey {
 }
 
 /// Returned once, on create. `key` is the secret.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct CreatedKey {
     #[serde(flatten)]
     pub info: ApiKey,
     pub key: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct NewKey {
     pub name: String,
     pub scopes: Vec<Scope>,
@@ -84,8 +84,9 @@ pub async fn create(pool: &PgPool, auth: &Auth, new: NewKey) -> Result<CreatedKe
     if actor_id != auth.actor_id {
         auth::require(auth, Scope::Admin)?;
     }
-    // A key can only hand out scopes it has, so a read-only key can't mint a write key.
-    if new.scopes.iter().any(|s| !auth.scopes.contains(s)) {
+    // A key can only hand out scopes the caller can use (role and key both), so a
+    // read-only key can't mint a write key, nor a viewer's login key.
+    if new.scopes.iter().any(|s| !auth.can(*s)) {
         return Err(AppError::Forbidden);
     }
     let expires_at = match new.expires_at {
@@ -123,6 +124,27 @@ pub async fn revoke(pool: &PgPool, auth: &Auth, id: i64) -> Result<(), AppError>
     .bind(id)
     .execute(pool)
     .await?;
+    Ok(())
+}
+
+/// The key the caller is using.
+pub async fn current(pool: &PgPool, auth: &Auth) -> Result<ApiKey, AppError> {
+    sqlx::query_as::<_, KeyRow>(
+        "SELECT id, actor_id, name, scopes::text AS scopes, expires_at, revoked_at FROM api_key
+         WHERE id = $1",
+    )
+    .bind(auth.key_id)
+    .fetch_one(pool)
+    .await?
+    .try_into()
+}
+
+/// Revokes the key the caller is using. Their other keys keep working.
+pub async fn logout(pool: &PgPool, auth: &Auth) -> Result<(), AppError> {
+    sqlx::query("UPDATE api_key SET revoked_at = utc_now() WHERE id = $1 AND revoked_at IS NULL")
+        .bind(auth.key_id)
+        .execute(pool)
+        .await?;
     Ok(())
 }
 

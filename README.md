@@ -66,6 +66,7 @@ Migrations run on startup. Then create the first owner account (see
 | `PORT` | no | Port to listen on. Default 3000 (8080 in the Docker image). |
 | `BOOTSTRAP_TOKEN` | for setup | Allows `POST /v1/setup` to create the first owner. Remove it afterwards. |
 | `PUBLIC_HOST` | for MCP in production | Your public hostname, without `https://`. `/mcp` only accepts `localhost` otherwise. |
+| `WEB_ORIGIN` | for a browser UI | Origins allowed to call the REST API from a browser (CORS), comma-separated, e.g. `https://ui.example.com,http://localhost:5173`. Unset: none. |
 
 The binary has no TLS client, so use a database reachable without TLS, such as a
 private network.
@@ -92,6 +93,7 @@ tests: they send real HTTP and MCP requests through the router.
 4. Set the app's variables:
    - `DATABASE_URL=${{Postgres.DATABASE_URL}}` (the private network address)
    - `PUBLIC_HOST=<your domain>`
+   - `WEB_ORIGIN=https://<your UI's domain>` (only with a browser UI)
    - `BOOTSTRAP_TOKEN=<openssl rand -hex 32>`
    - `PORT=8080`
 5. Create the first owner, then remove `BOOTSTRAP_TOKEN`.
@@ -132,14 +134,18 @@ tools.
 
 ## REST API
 
-All endpoints except `/health`, `/v1/setup` and `/v1/login` need
-`Authorization: Bearer <key>`.
+All endpoints except `/health`, `/openapi.json`, `/v1/setup` and `/v1/login` need
+`Authorization: Bearer <key>`. `GET /openapi.json` describes every endpoint (OpenAPI 3.1);
+generate a typed client from it, e.g. `npx openapi-typescript https://<host>/openapi.json`.
 
 | Endpoint | |
 |---|---|
 | `GET /health` | Liveness and database check |
 | `POST /v1/setup` | Create the first owner (needs `BOOTSTRAP_TOKEN`) |
+| `GET /openapi.json` | The OpenAPI description of this API |
 | `POST /v1/login` | Email and password → a key that expires in 30 days |
+| `POST /v1/logout` | Revoke the key this request uses |
+| `GET /v1/me` | The caller, their key, and what they may do (`permissions`) |
 | `GET, POST /v1/users`, `PATCH /v1/users/{id}` | Manage users and agents (admin) |
 | `GET, POST /v1/keys`, `DELETE /v1/keys/{id}` | Create, list and revoke keys |
 | `GET, POST /v1/locations`, `GET, PATCH /v1/locations/{id}` | Locations; `GET` by id includes everything stored in it and below it |

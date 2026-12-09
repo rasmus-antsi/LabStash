@@ -13,7 +13,9 @@ use crate::{
     error::AppError,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, utoipa::ToSchema,
+)]
 #[serde(rename_all = "lowercase")]
 #[sqlx(type_name = "text", rename_all = "lowercase")]
 pub enum UnitStatus {
@@ -22,7 +24,7 @@ pub enum UnitStatus {
     Retired,
 }
 
-#[derive(Debug, Clone, Serialize, FromRow)]
+#[derive(Debug, Clone, Serialize, FromRow, utoipa::ToSchema)]
 pub struct Unit {
     pub id: i64,
     pub item_id: i64,
@@ -50,7 +52,7 @@ impl Unit {
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, utoipa::ToSchema)]
 pub struct NewUnit {
     pub label: Option<String>,
     pub serial: Option<String>,

@@ -10,7 +10,7 @@ use crate::{
     AppState,
     auth::Auth,
     domain::items::{self, Item, ItemPatch, ItemSearch, NewItem},
-    error::AppError,
+    error::{AppError, ErrorBody},
 };
 
 pub fn routes() -> Router<AppState> {
@@ -20,6 +20,14 @@ pub fn routes() -> Router<AppState> {
 }
 
 /// `?q=10k resistor&category=resistor&attr.package=0805&include_archived=true`
+/// Searches items. Values are matched loosely: 10k, 4k7 and 0.1u all work.
+/// Filter on any attribute with `attr.<key>=<value>`, e.g. `attr.package=0805`.
+#[utoipa::path(get, path = "/v1/items", operation_id = "searchItems", tag = "items",
+    params(("q" = Option<String>, Query, description = "Words and values, e.g. `10k resistor`"),
+           ("category" = Option<String>, Query, description = "e.g. `resistor`"),
+           ("include_archived" = Option<bool>, Query, description = "Default false")),
+    responses((status = 200, body = Vec<Item>),
+              (status = 422, description = "Unknown parameter or bad value", body = ErrorBody)))]
 async fn search(
     State(pool): State<PgPool>,
     auth: Auth,
@@ -48,6 +56,9 @@ async fn search(
     Ok(Json(items::search(&pool, &auth, search).await?))
 }
 
+/// Creates an item. Names, categories and attribute values follow docs/CONVENTIONS.md.
+#[utoipa::path(post, path = "/v1/items", operation_id = "createItem", tag = "items", request_body = NewItem,
+    responses((status = 201, body = Item), (status = 409, description = "Name already used", body = ErrorBody)))]
 async fn create(
     State(pool): State<PgPool>,
     auth: Auth,
@@ -59,6 +70,8 @@ async fn create(
     ))
 }
 
+/// One item with its stock and units.
+#[utoipa::path(get, path = "/v1/items/{id}", operation_id = "getItem", tag = "items", params(("id" = i64, Path, description = "Item id")), responses((status = 200, body = Item)))]
 async fn get_one(
     State(pool): State<PgPool>,
     auth: Auth,
@@ -67,6 +80,9 @@ async fn get_one(
     Ok(Json(items::get(&pool, &auth, id).await?))
 }
 
+/// Changes an item. `"archived": true` archives it.
+#[utoipa::path(patch, path = "/v1/items/{id}", operation_id = "updateItem", tag = "items", params(("id" = i64, Path, description = "Item id")), request_body = ItemPatch,
+    responses((status = 200, body = Item), (status = 409, description = "Name already used", body = ErrorBody)))]
 async fn update(
     State(pool): State<PgPool>,
     auth: Auth,

@@ -9,7 +9,7 @@ use argon2::{
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgPool};
 
-use super::keys::{self, CreatedKey};
+use super::keys::{self, ApiKey, CreatedKey};
 use crate::{
     auth::{self, Auth, Role, Scope},
     error::AppError,
@@ -27,7 +27,9 @@ static DUMMY_HASH: LazyLock<String> = LazyLock::new(|| {
         .to_string()
 });
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, utoipa::ToSchema,
+)]
 #[serde(rename_all = "lowercase")]
 #[sqlx(type_name = "text", rename_all = "lowercase")]
 pub enum ActorKind {
@@ -36,7 +38,7 @@ pub enum ActorKind {
 }
 
 /// An actor as returned by the API. No password hash.
-#[derive(Debug, Serialize, FromRow)]
+#[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]
 pub struct Actor {
     pub id: i64,
     pub kind: ActorKind,
@@ -46,7 +48,7 @@ pub struct Actor {
     pub disabled_at: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct NewActor {
     pub kind: ActorKind,
     pub name: String,
@@ -56,14 +58,14 @@ pub struct NewActor {
     pub password: Option<String>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, utoipa::ToSchema)]
 pub struct ActorPatch {
     pub name: Option<String>,
     pub role: Option<Role>,
     pub disabled: Option<bool>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct SetupRequest {
     pub token: String,
     pub name: String,
@@ -71,22 +73,47 @@ pub struct SetupRequest {
     pub password: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct SetupResponse {
     pub actor: Actor,
     pub key: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct LoginRequest {
     pub email: String,
     pub password: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct LoginResponse {
     pub key: String,
     pub expires_at: Option<String>,
+}
+
+/// GET /v1/me: who is calling, with which key, and what they may do.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct Me {
+    pub actor: Actor,
+    /// The key this request used. The secret itself is never shown again.
+    pub key: ApiKey,
+    /// What both the role and the key allow. The UI hides what isn't here.
+    pub permissions: Vec<Scope>,
+}
+
+/// Any valid key may ask about itself; no scope needed.
+pub async fn me(pool: &PgPool, auth: &Auth) -> Result<Me, AppError> {
+    let actor = sqlx::query_as::<_, Actor>(
+        "SELECT id, kind, name, email, role, disabled_at FROM actor WHERE id = $1",
+    )
+    .bind(auth.actor_id)
+    .fetch_one(pool)
+    .await?;
+    Ok(Me {
+        actor,
+        key: keys::current(pool, auth).await?,
+        permissions: auth.permissions(),
+    })
 }
 
 pub async fn list(pool: &PgPool, auth: &Auth) -> Result<Vec<Actor>, AppError> {

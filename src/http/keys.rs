@@ -19,10 +19,16 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/keys/{id}", delete(revoke))
 }
 
+/// Your keys; with admin, everyone's. Secrets are never listed.
+#[utoipa::path(get, path = "/v1/keys", operation_id = "listKeys", tag = "keys", responses((status = 200, body = Vec<ApiKey>)))]
 async fn list(State(pool): State<PgPool>, auth: Auth) -> Result<Json<Vec<ApiKey>>, AppError> {
     Ok(Json(keys::list(&pool, &auth).await?))
 }
 
+/// Creates a key. Its scopes must be ones you can use; for someone else, admin.
+/// The secret is in the response once.
+#[utoipa::path(post, path = "/v1/keys", operation_id = "createKey", tag = "keys", request_body = NewKey,
+    responses((status = 201, body = CreatedKey)))]
 async fn create(
     State(pool): State<PgPool>,
     auth: Auth,
@@ -34,6 +40,9 @@ async fn create(
     ))
 }
 
+/// Revokes a key: your own, or anyone's with admin.
+#[utoipa::path(delete, path = "/v1/keys/{id}", operation_id = "revokeKey", tag = "keys", params(("id" = i64, Path, description = "Key id")),
+    responses((status = 204, description = "Revoked")))]
 async fn revoke(
     State(pool): State<PgPool>,
     auth: Auth,

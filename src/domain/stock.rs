@@ -16,7 +16,8 @@ const MAX_LIMIT: i64 = 500;
 /// Levels: 0 out, 1 low, 2 plenty.
 pub const MAX_LEVEL: i64 = 2;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, FromRow)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, FromRow, utoipa::ToSchema)]
+#[schema(as = OperationLine)]
 pub struct Line {
     pub item_id: i64,
     pub location_id: i64,
@@ -25,7 +26,7 @@ pub struct Line {
 
 /// A requested change to one unit. Missing fields are left alone; for
 /// `location_id` and `remaining`, null clears the value.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, utoipa::ToSchema)]
 pub struct UnitChangeRequest {
     pub unit_id: i64,
     #[serde(default, deserialize_with = "double_option")]
@@ -42,7 +43,7 @@ impl UnitChangeRequest {
 }
 
 /// What a unit was before and after, all three fields, so undo can restore it.
-#[derive(Debug, Clone, Serialize, FromRow)]
+#[derive(Debug, Clone, Serialize, FromRow, utoipa::ToSchema)]
 pub struct UnitChange {
     pub unit_id: i64,
     pub from_location_id: Option<i64>,
@@ -53,7 +54,7 @@ pub struct UnitChange {
     pub to_remaining: Option<i64>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct Operation {
     pub id: i64,
     pub actor_id: i64,
@@ -65,7 +66,7 @@ pub struct Operation {
     pub unit_changes: Vec<UnitChange>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct NewOperation {
     pub request_id: String,
     pub reason: Option<String>,
@@ -75,9 +76,12 @@ pub struct NewOperation {
     pub unit_changes: Vec<UnitChangeRequest>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct OperationQuery {
+    /// Only operations that touch this item.
     pub item_id: Option<i64>,
+    /// How many to return, newest first.
     pub limit: Option<i64>,
     /// Operation id: show only older ones (the next page).
     pub before: Option<i64>,

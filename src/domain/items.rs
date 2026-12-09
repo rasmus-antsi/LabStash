@@ -18,7 +18,9 @@ use crate::{
     values::{self, Term, ValueForm},
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, utoipa::ToSchema,
+)]
 #[serde(rename_all = "lowercase")]
 #[sqlx(type_name = "text", rename_all = "lowercase")]
 pub enum Tracking {
@@ -27,7 +29,9 @@ pub enum Tracking {
     Unit,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, utoipa::ToSchema,
+)]
 #[serde(rename_all = "lowercase")]
 #[sqlx(type_name = "text", rename_all = "lowercase")]
 pub enum Measure {
@@ -37,7 +41,7 @@ pub enum Measure {
     Ml,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct Item {
     pub id: i64,
     pub name: String,
@@ -60,7 +64,7 @@ pub struct Item {
     pub units: Vec<Unit>,
 }
 
-#[derive(Debug, Serialize, FromRow)]
+#[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]
 pub struct StockLine {
     #[serde(skip)]
     pub item_id: i64,
@@ -71,7 +75,7 @@ pub struct StockLine {
     pub quantity: i64,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct NewItem {
     pub name: String,
     pub description: Option<String>,
@@ -85,7 +89,7 @@ pub struct NewItem {
 
 /// Missing fields are left alone. `attributes` is merged: a key set to null is
 /// removed. Unknown fields (like `tracking`) are refused.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ItemPatch {
     pub name: Option<String>,

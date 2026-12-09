@@ -8,6 +8,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .ok()
             .filter(|t| !t.is_empty()),
         public_host: std::env::var("PUBLIC_HOST").ok().filter(|h| !h.is_empty()),
+        web_origins: std::env::var("WEB_ORIGIN")
+            .unwrap_or_default()
+            .split(',')
+            .map(|o| o.trim().trim_end_matches('/').to_string())
+            .filter(|o| !o.is_empty())
+            .collect(),
     };
 
     let pool = labstash::connect(&url).await?;

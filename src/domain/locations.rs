@@ -7,7 +7,9 @@ use crate::{
     error::AppError,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, utoipa::ToSchema,
+)]
 #[serde(rename_all = "lowercase")]
 #[sqlx(type_name = "text", rename_all = "lowercase")]
 pub enum LocationKind {
@@ -16,7 +18,7 @@ pub enum LocationKind {
     Loan,
 }
 
-#[derive(Debug, Serialize, FromRow)]
+#[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]
 pub struct Location {
     pub id: i64,
     pub parent_id: Option<i64>,
@@ -26,7 +28,7 @@ pub struct Location {
     pub description: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct NewLocation {
     pub parent_id: Option<i64>,
     pub code: String,
@@ -36,7 +38,7 @@ pub struct NewLocation {
 }
 
 /// Missing fields are left alone. `parent_id` and `description` can be cleared with null.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, utoipa::ToSchema)]
 pub struct LocationPatch {
     #[serde(default, deserialize_with = "double_option")]
     pub parent_id: Option<Option<i64>>,
@@ -150,7 +152,7 @@ pub async fn patch(
 }
 
 /// A location with its direct children and everything stored in it or below it.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct LocationDetail {
     #[serde(flatten)]
     pub location: Location,
@@ -159,7 +161,7 @@ pub struct LocationDetail {
     pub contents: Vec<Content>,
 }
 
-#[derive(Debug, Serialize, FromRow)]
+#[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]
 pub struct ChildLocation {
     pub id: i64,
     pub code: String,
@@ -167,7 +169,8 @@ pub struct ChildLocation {
     pub kind: LocationKind,
 }
 
-#[derive(Debug, Serialize, FromRow)]
+#[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]
+#[schema(as = LocationContent)]
 pub struct Content {
     pub item_id: i64,
     pub name: String,

@@ -208,6 +208,7 @@ async fn only_localhost_unless_public_host_is_set() {
     let app = test_app_with(labstash::Config {
         bootstrap_token: Some(common::BOOTSTRAP.into()),
         public_host: Some("labstash.example.com".into()),
+        ..Default::default()
     })
     .await;
     let key = common::setup_owner(&app).await;

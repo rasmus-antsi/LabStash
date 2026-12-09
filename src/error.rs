@@ -3,8 +3,15 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use serde_json::json;
+use serde::Serialize;
 use sqlx::error::ErrorKind;
+
+/// The body of every error response.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ErrorBody {
+    /// What went wrong, and for 422 usually how to fix it.
+    pub error: String,
+}
 
 /// The one error type handlers return. Responds with `{"error": "..."}`.
 #[derive(Debug)]
@@ -39,7 +46,7 @@ impl IntoResponse for AppError {
                 )
             }
         };
-        (status, Json(json!({ "error": message }))).into_response()
+        (status, Json(ErrorBody { error: message })).into_response()
     }
 }
 

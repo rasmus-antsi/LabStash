@@ -72,8 +72,9 @@ A request needs both the actor's role and the key's scopes to allow it.
 
 - Keys: `inv_` + 32 random bytes as hex, shown once, stored as SHA-256 hex.
   Sent as `Authorization: Bearer inv_...`.
-- A new key's scopes must be ones the calling key already has (403 otherwise), so a
-  read-only key can't mint a write key. Only admin can make keys for other actors.
+- A new key's scopes must be ones the caller can use, role and key both (403 otherwise),
+  so a read-only key can't mint a write key, nor a viewer a stock:write one. Only admin
+  can make keys for other actors.
 - Passwords: Argon2. Login returns a key that expires after 30 days, so there is one auth path.
 - First owner: POST /v1/setup with BOOTSTRAP_TOKEN in the body; wrong or unset token is 401,
   refuses with 409 once any user exists. Returns the owner and a key.
@@ -85,7 +86,9 @@ A request needs both the actor's role and the key's scopes to allow it.
 
 ## API
 - GET /health
-- POST /v1/setup, POST /v1/login
+- GET /openapi.json (public)
+- POST /v1/setup, POST /v1/login, POST /v1/logout (revokes the calling key)
+- GET /v1/me (actor, the key used, and `permissions`: scopes both role and key allow)
 - GET, POST /v1/users; PATCH /v1/users/{id}
 - GET, POST /v1/keys; DELETE /v1/keys/{id}
 - GET, POST /v1/locations; GET, PATCH /v1/locations/{id} (GET includes children and
@@ -118,6 +121,17 @@ M6 decisions:
   counts units that aren't retired; free counts ok units in storage or with no location.
 - Shopping list: quantity and unit items with free below min_quantity (need = min - free),
   level items at 0 or 1. Archived items never appear. Sorted by category, then name.
+
+M7 decisions:
+- CORS on the REST routes (including /health and /openapi.json), not /mcp. WEB_ORIGIN is
+  a comma-separated list of origins; unset means no browser may call the API. Methods
+  GET, POST, PATCH, DELETE; headers Authorization, Content-Type; no credentials (the UI
+  sends a Bearer key, never cookies).
+- OpenAPI 3.1 by utoipa 6, served at /openapi.json without a key. Handlers carry
+  `#[utoipa::path]` with an explicit operation_id; `http/openapi.rs` lists them and adds
+  bearer security plus 401/403/404/422 to every protected route. tests/openapi.rs fails
+  when a route isn't documented. No Swagger UI: the server stays headless.
+- The UI shows controls from GET /v1/me `permissions`; the server still checks every write.
 
 ## Layout
     src/main.rs     config, router, startup
@@ -177,5 +191,5 @@ Permission checks and stock rules live below both REST and MCP.
 A Postgres service in the same project. DATABASE_URL=${{Postgres.DATABASE_URL}}, which
 points at postgres.railway.internal (private network, never public). PUBLIC_HOST
 (no https://), BOOTSTRAP_TOKEN
-(remove after setup), PORT (read from env), WEB_ORIGIN (from M7).
+(remove after setup), PORT (read from env), WEB_ORIGIN (from M7; the UI's origin).
 Claude connector: https://<host>/mcp with the API key as a Bearer token.

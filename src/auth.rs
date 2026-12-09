@@ -13,7 +13,7 @@ use sqlx::{FromRow, PgPool};
 
 use crate::error::AppError;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub enum Scope {
     #[serde(rename = "read")]
     Read,
@@ -34,7 +34,9 @@ impl Scope {
     ];
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, utoipa::ToSchema,
+)]
 #[serde(rename_all = "lowercase")]
 #[sqlx(type_name = "text", rename_all = "lowercase")]
 pub enum Role {
@@ -58,6 +60,8 @@ impl Role {
 #[derive(Debug, Clone)]
 pub struct Auth {
     pub actor_id: i64,
+    /// The key this request came with, for GET /v1/me and POST /v1/logout.
+    pub key_id: i64,
     pub role: Role,
     pub scopes: Vec<Scope>,
 }
@@ -66,6 +70,11 @@ impl Auth {
     /// True when both the role and the key allow `scope`.
     pub fn can(&self, scope: Scope) -> bool {
         self.role.allows(scope) && self.scopes.contains(&scope)
+    }
+
+    /// The scopes this request may actually use, in `Scope::ALL` order.
+    pub fn permissions(&self) -> Vec<Scope> {
+        Scope::ALL.into_iter().filter(|s| self.can(*s)).collect()
     }
 }
 
@@ -101,6 +110,7 @@ pub fn scopes_from_json(json: &str) -> Result<Vec<Scope>, AppError> {
 
 #[derive(FromRow)]
 struct KeyRow {
+    key_id: i64,
     actor_id: i64,
     role: Role,
     scopes: String,
@@ -109,7 +119,7 @@ struct KeyRow {
 /// Looks up a live key: not revoked, not expired, owner not disabled.
 pub async fn authenticate(pool: &PgPool, key: &str) -> Result<Auth, AppError> {
     let row = sqlx::query_as::<_, KeyRow>(
-        "SELECT a.id AS actor_id, a.role, k.scopes::text AS scopes
+        "SELECT k.id AS key_id, a.id AS actor_id, a.role, k.scopes::text AS scopes
          FROM api_key k JOIN actor a ON a.id = k.actor_id
          WHERE k.key_hash = $1
            AND k.revoked_at IS NULL
@@ -123,6 +133,7 @@ pub async fn authenticate(pool: &PgPool, key: &str) -> Result<Auth, AppError> {
 
     Ok(Auth {
         actor_id: row.actor_id,
+        key_id: row.key_id,
         role: row.role,
         scopes: scopes_from_json(&row.scopes)?,
     })

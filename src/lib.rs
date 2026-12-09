@@ -35,6 +35,9 @@ pub struct Config {
     /// PUBLIC_HOST, e.g. `labstash.up.railway.app` (no https://). Added to the hosts
     /// /mcp accepts; without it only localhost works.
     pub public_host: Option<String>,
+    /// WEB_ORIGIN, comma-separated, e.g. `https://labstash-web.up.railway.app`. Browsers
+    /// on these origins may call the REST API (CORS). Empty: no browser UI allowed.
+    pub web_origins: Vec<String>,
 }
 
 /// Shared by all handlers. Cloned per request, so the config sits behind an Arc.
@@ -56,18 +59,24 @@ pub fn app(pool: PgPool, config: Config) -> Router {
         pool,
         config: Arc::new(config),
     };
-    Router::new()
+    let rest = Router::new()
         .route("/health", get(health))
+        .merge(http::openapi::routes())
         .merge(http::users::routes())
         .merge(http::keys::routes())
         .merge(http::locations::routes())
         .merge(http::items::routes())
         .merge(http::operations::routes())
         .merge(http::units::routes())
-        .merge(mcp::routes(&state))
-        .with_state(state)
+        .layer(http::cors(&state.config.web_origins));
+    // Merged after the CORS layer, so /mcp never answers browsers on other origins.
+    rest.merge(mcp::routes(&state)).with_state(state)
 }
 
+/// Liveness: answers "ok" when the database is reachable.
+#[utoipa::path(get, path = "/health", operation_id = "health", tag = "session",
+    responses((status = 200, description = "ok", body = String, content_type = "text/plain"),
+              (status = 503, description = "The database is unreachable")))]
 async fn health(State(pool): State<PgPool>) -> Result<&'static str, StatusCode> {
     sqlx::query("SELECT 1")
         .execute(&pool)

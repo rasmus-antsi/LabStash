@@ -9,7 +9,8 @@ use crate::{
     error::AppError,
 };
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[schema(as = ShoppingEntry)]
 pub struct Entry {
     pub item_id: i64,
     pub name: String,
