@@ -43,7 +43,7 @@ something is an ordinary move and "free" stock means `kind` = storage.
 | item | id, name, description, category, tracking, measure, attributes (JSON), min_quantity, archived_at | |
 | stock | item_id, location_id, quantity | quantity >= 0 |
 | unit | id, item_id, location_id, label, serial, status, remaining | status: ok, broken, retired; label unique when set |
-| operation | id, actor_id, request_id, reason, reverses_id, created_at | unique (actor_id, request_id) |
+| operation | id, actor_id, request_id, reason, reverses_id, created_at, pruned_at | unique (actor_id, request_id); pruned_at set when a delete removed some of its lines (M9) |
 | movement | id, operation_id, item_id, location_id, delta | delta != 0 |
 | unit_change | id, operation_id, unit_id, from_location_id, to_location_id, from_remaining, to_remaining, from_status, to_status | one row per changed unit; from/to columns nullable |
 
@@ -60,7 +60,8 @@ Schema conventions:
 Active item names are unique, ignoring case (migration 0002); archived names can be reused.
 One location holds any number of different items.
 
-Nothing is deleted. Items are archived, and undo is a new operation with opposite changes.
+Items are archived, and undo is a new operation with opposite changes. From M9 items and
+locations can also be deleted for good (see M9 decisions); nothing else is.
 
 ## Access
 A request needs both the actor's role and the key's scopes to allow it.
@@ -83,8 +84,8 @@ A request needs both the actor's role and the key's scopes to allow it.
 - Missing, revoked, expired or disabled: 401. Not permitted: 403.
 - Status codes: 404 only when the resource in the URL path doesn't exist. An unknown id
   inside the request body (parent, location, item) is 422. Unique conflicts are 409.
-- Claude is its own `agent` actor: editor role, no admin scope. MCP has no delete,
-  user or key tools. Every write carries a request_id.
+- Claude is its own `agent` actor: editor role, no admin scope. MCP has no user or key
+  tools; its delete tools are marked destructive (M9). Every write carries a request_id.
 
 ## API
 - GET /health
@@ -94,9 +95,9 @@ A request needs both the actor's role and the key's scopes to allow it.
 - POST /v1/me/password (current_password, new_password)
 - GET, POST /v1/users; PATCH /v1/users/{id}
 - GET, POST /v1/keys; DELETE /v1/keys/{id}
-- GET, POST /v1/locations; GET, PATCH /v1/locations/{id} (GET includes children and
+- GET, POST /v1/locations; GET, PATCH, DELETE /v1/locations/{id} (GET includes children and
   contents of the location and everything inside it)
-- GET, POST /v1/items; GET, PATCH /v1/items/{id}
+- GET, POST /v1/items; GET, PATCH, DELETE /v1/items/{id}
 - GET, POST /v1/items/{id}/units
 - GET, POST /v1/operations; POST /v1/operations/{id}/undo
 - GET /v1/shopping-list (what's below its minimum or running low)
@@ -158,6 +159,25 @@ M8 decisions (v1.0.0):
   headers), internal errors at ERROR, RUST_LOG overrides. Graceful shutdown on
   SIGTERM/Ctrl-C.
 
+M9 decisions (v1.1.0): deleting items and locations, for clean-up.
+- DELETE /v1/items/{id} and DELETE /v1/locations/{id}: catalog:write, 204, unknown id 404.
+- An item is deleted with everything that's its own: stock, units, its movements and the
+  unit_change rows of its units. Allowed with stock left and when archived. The name and
+  unit labels are free again.
+- A location is deleted only when empty: no child locations, no stock above 0, no units
+  in it (409 saying what's left). Its zero stock rows, its movements (they add up to 0)
+  and unit_change rows that mention it are deleted. The code is free again.
+- Operations that lose some lines or unit changes get `pruned_at` (migration 0003);
+  undoing one is 409 ("part of it was deleted"). Operations left with nothing are
+  deleted, with any undo of them.
+- Stock still equals the sum of movements, so export and import keep working. Export
+  carries `pruned_at` per operation; the format stays version 1 and files without it
+  import as not pruned.
+- MCP: archive_item (catalog:write; reversible through PATCH), delete_item and
+  delete_location (catalog:write, annotations destructiveHint true, descriptions tell
+  Claude to confirm with the user first), update_location (catalog:write; code, name,
+  kind, parent_id, description; only given fields change).
+
 ## Layout
     src/main.rs     config, router, startup
     src/error.rs    one hand-written AppError
@@ -198,6 +218,8 @@ Permission checks and stock rules live below both REST and MCP.
   request logging, graceful shutdown, README, LICENSE, CI (fmt, clippy, test). v1.0.0.
   Done when: I can rebuild my inventory on an empty server from the README and an
   export (tests/export.rs). Done 2026-12-09.
+- M9 Deleting: item and location deletes (REST and MCP), archive_item, update_location.
+  Done when: tests/deletes.rs and the M9 tests in tests/mcp.rs pass. Released as v1.1.0.
 
 ## Gotchas (checked against a working prototype)
 - Never edit a migration that has run. In early development, drop and recreate the

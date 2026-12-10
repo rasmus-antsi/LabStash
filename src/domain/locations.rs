@@ -244,3 +244,84 @@ async fn detail(pool: &PgPool, location: Location) -> Result<LocationDetail, App
         contents,
     })
 }
+
+/// Deletes an empty location for good: no child locations, no stock, no units in it
+/// (409 saying what's left). Its movements add up to zero and go with it, as do unit
+/// changes that mention it; operations that had other changes too are marked pruned.
+pub async fn delete(pool: &PgPool, auth: &Auth, id: i64) -> Result<(), AppError> {
+    auth::require(auth, Scope::CatalogWrite)?;
+    let mut tx = crate::db::begin_write(pool).await?;
+
+    let code: String = sqlx::query_scalar("SELECT code FROM location WHERE id = $1")
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(AppError::NotFound)?;
+
+    let mut left = Vec::new();
+    let children: Vec<String> =
+        sqlx::query_scalar("SELECT code FROM location WHERE parent_id = $1 ORDER BY code")
+            .bind(id)
+            .fetch_all(&mut *tx)
+            .await?;
+    if !children.is_empty() {
+        left.push(format!(
+            "locations {} (delete them or move them elsewhere first)",
+            children.join(", ")
+        ));
+    }
+    let stock: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT i.name, s.quantity FROM stock s JOIN item i ON i.id = s.item_id
+         WHERE s.location_id = $1 AND s.quantity > 0 ORDER BY i.name",
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
+    if !stock.is_empty() {
+        let list: Vec<String> = stock.iter().map(|(n, q)| format!("{n} ({q})")).collect();
+        left.push(format!(
+            "stock of {} (take it out or move it with move_stock or set_level first)",
+            list.join(", ")
+        ));
+    }
+    let units: Vec<String> = sqlx::query_scalar(
+        "SELECT COALESCE(u.label, i.name || ' #' || u.id) FROM unit u JOIN item i ON i.id = u.item_id
+         WHERE u.location_id = $1 ORDER BY 1",
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
+    if !units.is_empty() {
+        left.push(format!(
+            "units {} (move them with update_unit first)",
+            units.join(", ")
+        ));
+    }
+    if !left.is_empty() {
+        return Err(AppError::Conflict(format!(
+            "{code} isn't empty; it still holds {}",
+            left.join("; ")
+        )));
+    }
+
+    let operations: Vec<i64> = sqlx::query_scalar(
+        "SELECT operation_id FROM movement WHERE location_id = $1
+         UNION
+         SELECT operation_id FROM unit_change WHERE from_location_id = $1 OR to_location_id = $1",
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
+    for sql in [
+        "DELETE FROM unit_change WHERE from_location_id = $1 OR to_location_id = $1",
+        "DELETE FROM movement WHERE location_id = $1",
+        "DELETE FROM stock WHERE location_id = $1",
+        "DELETE FROM location WHERE id = $1",
+    ] {
+        sqlx::query(sql).bind(id).execute(&mut *tx).await?;
+    }
+    super::stock::prune(&mut tx, &operations).await?;
+
+    tx.commit().await?;
+    Ok(())
+}

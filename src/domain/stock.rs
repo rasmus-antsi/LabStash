@@ -62,6 +62,9 @@ pub struct Operation {
     pub reason: Option<String>,
     pub reverses_id: Option<i64>,
     pub created_at: String,
+    /// When a delete removed some of its lines or unit changes. Such an operation
+    /// can't be undone.
+    pub pruned_at: Option<String>,
     pub lines: Vec<Line>,
     pub unit_changes: Vec<UnitChange>,
 }
@@ -102,6 +105,7 @@ struct OperationRow {
     reason: Option<String>,
     reverses_id: Option<i64>,
     created_at: String,
+    pruned_at: Option<String>,
 }
 
 /// Applies everything or nothing. A retry with the same request_id and the same
@@ -172,6 +176,11 @@ pub async fn undo(
     }
 
     let original = load(&mut tx, id).await?.ok_or(AppError::NotFound)?;
+    if original.pruned_at.is_some() {
+        return Err(AppError::Conflict(format!(
+            "operation {id} can't be undone: part of it was deleted with an item or location"
+        )));
+    }
     let already: Option<i64> =
         sqlx::query_scalar("SELECT id FROM operation WHERE reverses_id = $1")
             .bind(id)
@@ -243,7 +252,7 @@ pub async fn list(
         )));
     }
     let rows = sqlx::query_as::<_, OperationRow>(
-        "SELECT id, actor_id, request_id, reason, reverses_id, created_at FROM operation o
+        "SELECT id, actor_id, request_id, reason, reverses_id, created_at, pruned_at FROM operation o
          WHERE ($1::bigint IS NULL
                 OR EXISTS (SELECT 1 FROM movement m WHERE m.operation_id = o.id AND m.item_id = $1)
                 OR EXISTS (SELECT 1 FROM unit_change c JOIN unit u ON u.id = c.unit_id
@@ -298,7 +307,7 @@ async fn record(
 ) -> Result<Operation, AppError> {
     let row = sqlx::query_as::<_, OperationRow>(
         "INSERT INTO operation (actor_id, request_id, reason, reverses_id) VALUES ($1, $2, $3, $4)
-         RETURNING id, actor_id, request_id, reason, reverses_id, created_at",
+         RETURNING id, actor_id, request_id, reason, reverses_id, created_at, pruned_at",
     )
     .bind(auth.actor_id)
     .bind(request_id)
@@ -321,6 +330,7 @@ async fn record(
         reason: row.reason,
         reverses_id: row.reverses_id,
         created_at: row.created_at,
+        pruned_at: row.pruned_at,
         lines,
         unit_changes: changes,
     })
@@ -483,7 +493,7 @@ async fn find_by_request(
 
 async fn load(tx: &mut Transaction<'_, Postgres>, id: i64) -> Result<Option<Operation>, AppError> {
     let row = sqlx::query_as::<_, OperationRow>(
-        "SELECT id, actor_id, request_id, reason, reverses_id, created_at FROM operation WHERE id = $1",
+        "SELECT id, actor_id, request_id, reason, reverses_id, created_at, pruned_at FROM operation WHERE id = $1",
     )
     .bind(id)
     .fetch_optional(&mut **tx)
@@ -521,6 +531,7 @@ async fn with_changes(
         reason: row.reason,
         reverses_id: row.reverses_id,
         created_at: row.created_at,
+        pruned_at: row.pruned_at,
         lines,
         unit_changes,
     })
@@ -539,4 +550,34 @@ fn request_id_taken(request_id: &str) -> AppError {
     AppError::Conflict(format!(
         "request_id \"{request_id}\" was already used for a different operation"
     ))
+}
+
+/// After a delete removed movements or unit changes from operations `ids`: operations
+/// left with nothing are deleted (undos pointing at them lose the link first, so the
+/// foreign key holds), and the rest get `pruned_at`, which makes undo refuse them.
+pub(crate) async fn prune(tx: &mut Transaction<'_, Postgres>, ids: &[i64]) -> Result<(), AppError> {
+    let empty: Vec<i64> = sqlx::query_scalar(
+        "SELECT o.id FROM operation o
+         WHERE o.id = ANY($1)
+           AND NOT EXISTS (SELECT 1 FROM movement m WHERE m.operation_id = o.id)
+           AND NOT EXISTS (SELECT 1 FROM unit_change c WHERE c.operation_id = o.id)",
+    )
+    .bind(ids)
+    .fetch_all(&mut **tx)
+    .await?;
+    sqlx::query("UPDATE operation SET reverses_id = NULL WHERE reverses_id = ANY($1)")
+        .bind(&empty)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query("DELETE FROM operation WHERE id = ANY($1)")
+        .bind(&empty)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query(
+        "UPDATE operation SET pruned_at = COALESCE(pruned_at, utc_now()) WHERE id = ANY($1)",
+    )
+    .bind(ids)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }

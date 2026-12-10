@@ -33,8 +33,8 @@ use crate::{
     AppState,
     auth::Auth,
     domain::{
-        items::{self, ItemSearch, NewItem},
-        locations::{self, NewLocation},
+        items::{self, ItemPatch, ItemSearch, NewItem},
+        locations::{self, LocationKind, LocationPatch, NewLocation},
         shopping,
         stock::{self, Line, NewOperation, Outcome, UnitChangeRequest},
         units::{self, NewUnit, UnitStatus},
@@ -71,6 +71,11 @@ plenty (set_level), for consumables. unit: one record per thing (add_unit, \
 update_unit), for tools or rolls tracked by weight. Each item shows total and free: \
 free leaves out parts in projects and loans, and broken units. shopping_list shows \
 what to buy.
+
+Clean-up: when something is used up or thrown away, take its stock out with \
+move_stock (only from_location_id). archive_item hides an item but keeps its history. \
+delete_item and delete_location remove things for good: always ask the user and get \
+a clear yes first. A location must be empty before it can be deleted.
 
 Every move_stock, set_level, update_unit and undo_operation needs a request_id: any new unique string. \
 Reuse a request_id only to retry the exact same call; the change then happens once. \
@@ -191,6 +196,25 @@ pub enum KindArg {
     Project,
     /// Lent to someone.
     Loan,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct LocationIdArgs {
+    pub location_id: i64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct UpdateLocationArgs {
+    pub location_id: i64,
+    /// New unique code, e.g. P3-002.
+    pub code: Option<String>,
+    pub name: Option<String>,
+    pub kind: Option<KindArg>,
+    /// Move it into this location (e.g. a position into another shelf).
+    pub parent_id: Option<i64>,
+    /// true: make it a top-level location (no parent).
+    pub top_level: Option<bool>,
+    pub description: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -519,6 +543,104 @@ impl Labstash {
             }],
         };
         reply(stock::apply(&self.pool, &auth, new).await.map(operation))
+    }
+
+    #[tool(
+        description = "Archive an item: it disappears from search and the shopping list but keeps its history, and its name can be reused. Use for things you no longer stock but may want to look back on.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn archive_item(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<ItemIdArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = caller(&parts)?;
+        let patch = ItemPatch {
+            archived: Some(true),
+            ..Default::default()
+        };
+        reply(items::patch(&self.pool, &auth, args.item_id, patch).await)
+    }
+
+    #[tool(
+        description = "Delete an item for good, with all its stock, units and history. Can't be undone. Before calling, tell the user which item (name and stock) and get them to confirm. To only remove used or thrown-away stock, use move_stock; to hide an item but keep its history, use archive_item.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn delete_item(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<ItemIdArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = caller(&parts)?;
+        let result = items::delete(&self.pool, &auth, args.item_id).await;
+        reply(result.map(|()| serde_json::json!({"deleted_item_id": args.item_id})))
+    }
+
+    #[tool(
+        description = "Change a location: code, name, kind, description, or move it into another location (parent_id) or to the top level. Only the fields given change.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn update_location(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<UpdateLocationArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = caller(&parts)?;
+        let kind: Option<LocationKind> = match args.kind {
+            Some(kind) => Some(convert(kind)?),
+            None => None,
+        };
+        let parent_id = match (args.top_level, args.parent_id) {
+            (Some(true), Some(_)) => {
+                return reply::<()>(Err(AppError::Unprocessable(
+                    "give parent_id or top_level, not both".into(),
+                )));
+            }
+            (Some(true), None) => Some(None),
+            (_, parent) => parent.map(Some),
+        };
+        let patch = LocationPatch {
+            parent_id,
+            code: args.code,
+            kind,
+            name: args.name,
+            description: args.description.map(Some),
+        };
+        reply(locations::patch(&self.pool, &auth, args.location_id, patch).await)
+    }
+
+    #[tool(
+        description = "Delete a location (shelf, position, project or loan) for good. It must be empty: no positions inside, no stock, no units; the error lists what's left. Before calling, tell the user which location (code and name) and get them to confirm.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn delete_location(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<LocationIdArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = caller(&parts)?;
+        let result = locations::delete(&self.pool, &auth, args.location_id).await;
+        reply(result.map(|()| serde_json::json!({"deleted_location_id": args.location_id})))
     }
 
     #[tool(

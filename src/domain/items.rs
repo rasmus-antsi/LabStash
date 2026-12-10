@@ -499,3 +499,43 @@ fn check_category(category: &str) -> Result<(), AppError> {
         )))
     }
 }
+
+/// Deletes an item for good, with its stock, units, movements and the unit changes of
+/// its units. Operations that had other lines too are marked pruned (no undo).
+pub async fn delete(pool: &PgPool, auth: &Auth, id: i64) -> Result<(), AppError> {
+    auth::require(auth, Scope::CatalogWrite)?;
+    let mut tx = crate::db::begin_write(pool).await?;
+
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM item WHERE id = $1)")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if !exists {
+        return Err(AppError::NotFound);
+    }
+
+    let operations: Vec<i64> = sqlx::query_scalar(
+        "SELECT operation_id FROM movement WHERE item_id = $1
+         UNION
+         SELECT c.operation_id FROM unit_change c JOIN unit u ON u.id = c.unit_id
+         WHERE u.item_id = $1",
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    // Children before parents, for the foreign keys.
+    for sql in [
+        "DELETE FROM unit_change WHERE unit_id IN (SELECT id FROM unit WHERE item_id = $1)",
+        "DELETE FROM unit WHERE item_id = $1",
+        "DELETE FROM movement WHERE item_id = $1",
+        "DELETE FROM stock WHERE item_id = $1",
+        "DELETE FROM item WHERE id = $1",
+    ] {
+        sqlx::query(sql).bind(id).execute(&mut *tx).await?;
+    }
+    super::stock::prune(&mut tx, &operations).await?;
+
+    tx.commit().await?;
+    Ok(())
+}

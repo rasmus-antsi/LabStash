@@ -116,6 +116,10 @@ pub struct ExportOperation {
     pub reason: Option<String>,
     pub reverses_id: Option<i64>,
     pub created_at: String,
+    /// Set when a delete removed part of it; it can't be undone. Missing in files
+    /// from before v1.1.0, which means not pruned.
+    #[serde(default)]
+    pub pruned_at: Option<String>,
     #[serde(default)]
     pub lines: Vec<Line>,
     #[serde(default)]
@@ -157,6 +161,7 @@ struct OperationRow {
     reason: Option<String>,
     reverses_id: Option<i64>,
     created_at: String,
+    pruned_at: Option<String>,
 }
 
 #[derive(FromRow)]
@@ -270,7 +275,7 @@ pub async fn export(pool: &PgPool, auth: &Auth) -> Result<Export, AppError> {
         });
     }
     let operations = sqlx::query_as::<_, OperationRow>(
-        "SELECT id, actor_id, request_id, reason, reverses_id, created_at FROM operation ORDER BY id",
+        "SELECT id, actor_id, request_id, reason, reverses_id, created_at, pruned_at FROM operation ORDER BY id",
     )
     .fetch_all(&mut *tx)
     .await?
@@ -284,6 +289,7 @@ pub async fn export(pool: &PgPool, auth: &Auth) -> Result<Export, AppError> {
         reason: o.reason,
         reverses_id: o.reverses_id,
         created_at: o.created_at,
+        pruned_at: o.pruned_at,
     })
     .collect();
     tx.commit().await?;
@@ -601,8 +607,9 @@ async fn restore(
     operations.sort_by_key(|o| o.id);
     for o in operations {
         sqlx::query(
-            "INSERT INTO operation (id, actor_id, request_id, reason, reverses_id, created_at)
-             VALUES ($1, $2, $3, $4, $5, $6)",
+            "INSERT INTO operation (id, actor_id, request_id, reason, reverses_id, created_at,
+                                    pruned_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
         )
         .bind(o.id)
         .bind(actor_map[&o.actor_id])
@@ -610,6 +617,7 @@ async fn restore(
         .bind(&o.reason)
         .bind(o.reverses_id)
         .bind(&o.created_at)
+        .bind(&o.pruned_at)
         .execute(&mut **tx)
         .await?;
         for line in &o.lines {

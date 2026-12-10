@@ -12,7 +12,7 @@ use crate::{
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/v1/items", get(search).post(create))
-        .route("/v1/items/{id}", get(get_one).patch(update))
+        .route("/v1/items/{id}", get(get_one).patch(update).delete(remove))
 }
 
 /// `?q=10k resistor&category=resistor&attr.package=0805&include_archived=true`
@@ -86,4 +86,18 @@ async fn update(
     Json(patch): Json<ItemPatch>,
 ) -> Result<Json<Item>, AppError> {
     Ok(Json(items::patch(&pool, &auth, id, patch).await?))
+}
+
+/// Deletes an item for good, with its stock, units and history lines. Operations that
+/// lose only some of their lines can no longer be undone. To hide an item but keep its
+/// history, archive it with PATCH instead.
+#[utoipa::path(delete, path = "/v1/items/{id}", operation_id = "deleteItem", tag = "items", params(("id" = i64, Path, description = "Item id")),
+    responses((status = 204, description = "Deleted")))]
+async fn remove(
+    State(pool): State<PgPool>,
+    auth: Auth,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, AppError> {
+    items::delete(&pool, &auth, id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }

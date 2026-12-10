@@ -258,7 +258,7 @@ async fn older_clients_can_initialize() {
 }
 
 #[tokio::test]
-async fn tools_are_the_m5_set_and_nothing_dangerous() {
+async fn tools_are_the_known_set() {
     let (app, key) = owner_app().await;
     let (status, message) = rpc(&app, Some(&key), "tools/list", None, json!({})).await;
     assert_eq!(status, StatusCode::OK, "{message}");
@@ -273,8 +273,11 @@ async fn tools_are_the_m5_set_and_nothing_dangerous() {
         names,
         [
             "add_unit",
+            "archive_item",
             "create_item",
             "create_location",
+            "delete_item",
+            "delete_location",
             "get_item",
             "get_location",
             "list_locations",
@@ -283,6 +286,7 @@ async fn tools_are_the_m5_set_and_nothing_dangerous() {
             "set_level",
             "shopping_list",
             "undo_operation",
+            "update_location",
             "update_unit"
         ]
     );
@@ -673,4 +677,148 @@ async fn shopping_list_tool() {
     let list = call_ok(&app, &key, "shopping_list", json!({})).await;
     assert_eq!(list[0]["name"], "Capacitor 100 nF 50 V 0805");
     assert_eq!(list[0]["need"], 100);
+}
+
+// ---- M9: archiving, deleting and editing locations ----
+
+/// The tools/list entry for one tool.
+async fn tool_info(app: &Router, key: &str, name: &str) -> Value {
+    let (_, message) = rpc(app, Some(key), "tools/list", None, json!({})).await;
+    message["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == name)
+        .unwrap_or_else(|| panic!("no {name} tool"))
+        .clone()
+}
+
+#[tokio::test]
+async fn delete_tools_are_marked_destructive_and_ask_for_confirmation() {
+    let (app, key) = owner_app().await;
+    for name in ["delete_item", "delete_location"] {
+        let tool = tool_info(&app, &key, name).await;
+        assert_eq!(tool["annotations"]["destructiveHint"], true, "{tool}");
+        assert_eq!(tool["annotations"]["readOnlyHint"], false, "{tool}");
+        let description = tool["description"].as_str().unwrap().to_lowercase();
+        assert!(description.contains("confirm"), "{name}: {description}");
+    }
+    let archive = tool_info(&app, &key, "archive_item").await;
+    assert_ne!(archive["annotations"]["destructiveHint"], true, "{archive}");
+}
+
+#[tokio::test]
+async fn archive_item_hides_it_from_search() {
+    let (app, key, item, _) = stocked_lab().await;
+    let archived = call_ok(&app, &key, "archive_item", json!({"item_id": item})).await;
+    assert!(archived["archived_at"].is_string(), "{archived}");
+    let found = call_ok(&app, &key, "search_items", json!({"query": "10k"})).await;
+    assert_eq!(found.as_array().unwrap().len(), 0, "{found}");
+    // Still there, with its history.
+    call_ok(&app, &key, "get_item", json!({"item_id": item})).await;
+}
+
+#[tokio::test]
+async fn delete_item_removes_it() {
+    let (app, key, item, _) = stocked_lab().await;
+    call_ok(&app, &key, "delete_item", json!({"item_id": item})).await;
+    let gone = call(&app, &key, "get_item", json!({"item_id": item})).await;
+    assert!(gone.is_error, "{}", gone.text);
+    let again = call(&app, &key, "delete_item", json!({"item_id": item})).await;
+    assert!(again.is_error);
+}
+
+#[tokio::test]
+async fn delete_location_refuses_one_that_holds_something() {
+    let (app, key, item, bin) = stocked_lab().await;
+    let refused = call(&app, &key, "delete_location", json!({"location_id": bin})).await;
+    assert!(refused.is_error);
+    assert!(
+        refused.text.contains("move_stock") || refused.text.contains("Resistor"),
+        "says what to do: {}",
+        refused.text
+    );
+
+    call_ok(
+        &app,
+        &key,
+        "move_stock",
+        json!({"request_id": "empty", "item_id": item, "quantity": 20, "from_location_id": bin}),
+    )
+    .await;
+    call_ok(&app, &key, "delete_location", json!({"location_id": bin})).await;
+    let locations = call_ok(&app, &key, "list_locations", json!({})).await;
+    assert!(
+        locations
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|l| l["code"] != "P1-001"),
+        "{locations}"
+    );
+}
+
+#[tokio::test]
+async fn update_location_renames_and_moves() {
+    let (app, key, _, bin) = stocked_lab().await;
+    let p2 = call_ok(
+        &app,
+        &key,
+        "create_location",
+        json!({"code": "P2", "kind": "storage", "name": "Shelf 2"}),
+    )
+    .await;
+    let updated = call_ok(
+        &app,
+        &key,
+        "update_location",
+        json!({
+        "location_id": bin, "code": "P2-001", "name": "Small bin", "parent_id": p2["id"],
+        "description": "Resistors"}),
+    )
+    .await;
+    assert_eq!(updated["code"], "P2-001");
+    assert_eq!(updated["name"], "Small bin");
+    assert_eq!(updated["parent_id"], p2["id"]);
+    assert_eq!(updated["description"], "Resistors");
+
+    // Only the fields given change.
+    let renamed = call_ok(
+        &app,
+        &key,
+        "update_location",
+        json!({"location_id": bin, "name": "Resistor bin"}),
+    )
+    .await;
+    assert_eq!(renamed["code"], "P2-001");
+    assert_eq!(renamed["description"], "Resistors");
+
+    let cycle = call(
+        &app,
+        &key,
+        "update_location",
+        json!({"location_id": p2["id"], "parent_id": bin}),
+    )
+    .await;
+    assert!(cycle.is_error, "{}", cycle.text);
+}
+
+#[tokio::test]
+async fn viewer_cant_archive_delete_or_update() {
+    let (app, owner, item, bin) = stocked_lab().await;
+    let (_, viewer) = user_with_role(&app, &owner, "viewer").await;
+    for (tool, args) in [
+        ("archive_item", json!({"item_id": item})),
+        ("delete_item", json!({"item_id": item})),
+        ("delete_location", json!({"location_id": bin})),
+        ("update_location", json!({"location_id": bin, "name": "x"})),
+    ] {
+        let refused = call(&app, &viewer, tool, args).await;
+        assert!(refused.is_error, "{tool}");
+        assert!(
+            refused.text.contains("not allowed"),
+            "{tool}: {}",
+            refused.text
+        );
+    }
 }

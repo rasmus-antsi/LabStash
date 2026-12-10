@@ -12,7 +12,10 @@ use crate::{
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/v1/locations", get(list).post(create))
-        .route("/v1/locations/{id}", get(get_one).patch(update))
+        .route(
+            "/v1/locations/{id}",
+            get(get_one).patch(update).delete(remove),
+        )
 }
 
 /// Every location, storage, projects and loans.
@@ -54,4 +57,16 @@ async fn get_one(
     Path(id): Path<i64>,
 ) -> Result<Json<LocationDetail>, AppError> {
     Ok(Json(locations::get(&pool, &auth, id).await?))
+}
+
+/// Deletes an empty location for good. 409 while it holds child locations, stock or units.
+#[utoipa::path(delete, path = "/v1/locations/{id}", operation_id = "deleteLocation", tag = "locations", params(("id" = i64, Path, description = "Location id")),
+    responses((status = 204, description = "Deleted"), (status = 409, description = "Not empty; the message says what's left", body = ErrorBody)))]
+async fn remove(
+    State(pool): State<PgPool>,
+    auth: Auth,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, AppError> {
+    locations::delete(&pool, &auth, id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }

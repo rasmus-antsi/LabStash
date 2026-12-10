@@ -15,7 +15,8 @@ accounts for friends, and everyone sees everything.
   position holds any number of different items. Projects and loans are
   locations too, so using parts for a build is an ordinary move.
 - **Stock as operations.** Every change is an operation with lines; nothing is
-  edited in place or deleted. Undo records the opposite change. Retries with
+  edited in place. Undo records the opposite change. Items and empty locations
+  can be deleted for clean-up; history they leave half-removed can't be undone. Retries with
   the same `request_id` apply once, and concurrent requests can't spend the
   same parts.
 - **SI values, enforced.** Attribute values must be written properly
@@ -196,9 +197,10 @@ sign-in (OAuth) off, and add the request header `authorization` with the value
 mobile apps.
 
 **MCP tools:** `list_locations`, `search_items`, `get_item`, `get_location`,
-`shopping_list`, `create_item`, `create_location`, `add_unit`, `move_stock`,
-`set_level`, `update_unit`, `undo_operation`. There are no delete, user or key
-tools.
+`shopping_list`, `create_item`, `create_location`, `update_location`, `add_unit`,
+`move_stock`, `set_level`, `update_unit`, `undo_operation`, `archive_item`,
+`delete_item`, `delete_location`. The delete tools are marked destructive, so
+Claude asks before running them. There are no user or key tools.
 
 ## REST API
 
@@ -217,8 +219,8 @@ generate a typed client from it, e.g. `npx openapi-typescript https://<host>/ope
 | `POST /v1/me/password` | Change your own password |
 | `GET, POST /v1/users`, `PATCH /v1/users/{id}` | Manage users and agents (admin) |
 | `GET, POST /v1/keys`, `DELETE /v1/keys/{id}` | Create, list and revoke keys |
-| `GET, POST /v1/locations`, `GET, PATCH /v1/locations/{id}` | Locations; `GET` by id includes everything stored in it and below it |
-| `GET, POST /v1/items`, `GET, PATCH /v1/items/{id}` | Items, search with `q`, `category`, `attr.<key>`, `include_archived` |
+| `GET, POST /v1/locations`, `GET, PATCH, DELETE /v1/locations/{id}` | Locations; `GET` by id includes everything stored in it and below it; `DELETE` only when empty |
+| `GET, POST /v1/items`, `GET, PATCH, DELETE /v1/items/{id}` | Items, search with `q`, `category`, `attr.<key>`, `include_archived`; `DELETE` removes the item with its stock and history |
 | `GET, POST /v1/items/{id}/units` | Units of a unit item |
 | `GET, POST /v1/operations`, `POST /v1/operations/{id}/undo` | Stock and unit changes, and history |
 | `GET /v1/shopping-list` | What's below its minimum or running low |
